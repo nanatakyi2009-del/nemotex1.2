@@ -1,0 +1,18 @@
+{
+  "name": "NEMOTEX",
+  "short_name": "NEMOTEX",
+  "description": "Private conversations, made yours.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0B1533",
+  "theme_color": "#0B1533",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

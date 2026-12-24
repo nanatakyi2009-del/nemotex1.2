@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0B1533">
+  <title>NEMOTEX</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand" aria-hidden="true">
+      <svg viewBox="0 0 12 12" width="28" height="28" shape-rendering="crispEdges">
+        <rect x="3" y="2" width="6" height="1" fill="#2EC4B6"/>
+        <rect x="2" y="3" width="8" height="3" fill="#2EC4B6"/>
+        <rect x="3" y="6" width="4" height="1" fill="#2EC4B6"/>
+        <rect x="3" y="7" width="1" height="1" fill="#2EC4B6"/>
+        <rect x="4" y="8" width="1" height="1" fill="#2EC4B6"/>
+        <rect x="4" y="4" width="1" height="1" fill="#FF6F61"/>
+        <rect x="6" y="4" width="1" height="1" fill="#FF6F61"/>
+        <rect x="8" y="4" width="1" height="1" fill="#FF6F61"/>
+      </svg>
+    </span>
+    <span class="wordmark">NEMOTEX</span>
+    <span id="who" class="who"></span>
+  </header>
+
+  <main id="app" aria-live="polite">
+    <section id="view-auth" class="view">
+      <h1 class="tagline">Private conversations, made yours.</h1>
+      <div class="tabs" role="tablist">
+        <button id="tab-login" class="tab active" role="tab" aria-selected="true">Sign in</button>
+        <button id="tab-register" class="tab" role="tab" aria-selected="false">Create account</button>
+      </div>
+      <form id="login-form" class="card" autocomplete="on">
+        <label for="login-identifier">Email or username</label>
+        <input id="login-identifier" name="identifier" autocomplete="username" required>
+        <label for="login-password">Password</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+      <form id="register-form" class="card hidden" autocomplete="on">
+        <label for="register-email">Email</label>
+        <input id="register-email" name="email" type="email" autocomplete="email" required>
+        <label for="register-username">Username</label>
+        <input id="register-username" name="username" autocomplete="username" required
+               pattern="[a-z0-9_]{3,30}" title="3-30 lowercase letters, digits or underscore">
+        <label for="register-display">Display name</label>
+        <input id="register-display" name="displayName" required maxlength="50">
+        <label for="register-password">Password</label>
+        <input id="register-password" name="password" type="password" autocomplete="new-password" required minlength="8">
+        <button type="submit" class="primary">Create account</button>
+      </form>
+      <p id="auth-error" class="error" role="alert"></p>
+    </section>
+
+    <section id="view-chats" class="view hidden">
+      <div class="row">
+        <h2>Chats</h2>
+        <button id="sign-out" class="secondary">Sign out</button>
+      </div>
+      <form id="new-chat-form" class="row">
+        <label class="sr-only" for="new-chat-username">Username</label>
+        <input id="new-chat-username" placeholder="Start a chat by username" autocomplete="off">
+        <button type="submit" class="primary small">New chat</button>
+      </form>
+      <p id="chats-error" class="error" role="alert"></p>
+      <ul id="conversation-list" class="list"></ul>
+      <p id="chats-empty" class="muted hidden">No conversations yet.</p>
+    </section>
+
+    <section id="view-chat" class="view hidden">
+      <div class="row">
+        <button id="chat-back" class="secondary">Back</button>
+        <h2 id="chat-title">Chat</h2>
+      </div>
+      <p id="chat-error" class="error" role="alert"></p>
+      <div id="messages" class="messages"></div>
+      <form id="send-form" class="row">
+        <label class="sr-only" for="send-input">Message</label>
+        <input id="send-input" placeholder="Message" maxlength="4000" autocomplete="off">
+        <button type="submit" class="primary small">Send</button>
+      </form>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
