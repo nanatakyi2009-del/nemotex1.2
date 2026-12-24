@@ -1,0 +1,24 @@
+# --- General ---
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+
+# --- Backend (Node / NestJS) ---
+backend/node_modules/
+backend/dist/
+backend/coverage/
+backend/data/
+backend/*.tsbuildinfo
+
+# --- Android / Gradle ---
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/captures/
+*.iml
+*.apk
+*.aab
