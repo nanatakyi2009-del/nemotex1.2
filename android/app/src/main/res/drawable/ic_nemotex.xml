@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NEMOTEX symbol: pixel-art speech bubble (navy tile, coral and turquoise blocks). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0B1533"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Bubble body, built from square steps -->
+    <path
+        android:fillColor="#2EC4B6"
+        android:pathData="M30,34h48v6h-48z M24,40h60v6h-60z M24,46h60v18h-60z M30,64h36v6h-36z" />
+    <!-- Tail -->
+    <path
+        android:fillColor="#2EC4B6"
+        android:pathData="M30,70h12v6h-12z M36,76h6v6h-6z" />
+    <!-- Coral pixel dots -->
+    <path
+        android:fillColor="#FF6F61"
+        android:pathData="M38,50h6v6h-6z M51,50h6v6h-6z M64,50h6v6h-6z" />
+</vector>

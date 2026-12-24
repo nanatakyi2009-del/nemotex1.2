@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.Nemotex" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/nemotex_navy</item>
+        <item name="android:statusBarColor">@color/nemotex_navy</item>
+        <item name="android:navigationBarColor">@color/nemotex_navy</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <color name="nemotex_navy">#0B1533</color>
+</resources>

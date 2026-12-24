@@ -1,0 +1,132 @@
+package com.nemotex.app.data.remote
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Error returned by the NEMOTEX API (or the network layer).
+ * The API sends `{ statusCode, message, error }`.
+ */
+class ApiException(val statusCode: Int, message: String) : IOException(message)
+
+/**
+ * Small HTTP wrapper over OkHttp. Paths are relative to the `/v1` base URL.
+ */
+class ApiClient(
+    baseUrl: String,
+    private val http: OkHttpClient = defaultClient(),
+) {
+    private val baseUrl = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
+    suspend fun get(path: String, token: String? = null): String =
+        execute("GET", path, token, null)
+
+    suspend fun post(path: String, token: String? = null, body: String? = null): String =
+        execute("POST", path, token, body)
+
+    suspend fun patch(path: String, token: String? = null, body: String? = null): String =
+        execute("PATCH", path, token, body)
+
+    suspend fun delete(path: String, token: String? = null, body: String? = null): String =
+        execute("DELETE", path, token, body)
+
+    /** Uploads raw bytes as the request body. The server detects the file type. */
+    suspend fun postBytes(path: String, token: String?, data: ByteArray): String =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder()
+                .url(baseUrl + path.trimStart('/'))
+                .header("Authorization", "Bearer $token")
+                .post(data.toRequestBody(OCTET_STREAM))
+            http.newCall(builder.build()).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw ApiException(response.code, errorMessage(text, response.code))
+                }
+                text
+            }
+        }
+
+    /** Downloads raw bytes from a route such as `media/:id`. */
+    suspend fun getBytes(path: String, token: String?): ByteArray =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder()
+                .url(baseUrl + path.trimStart('/'))
+                .header("Authorization", "Bearer $token")
+                .get()
+            http.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val text = response.body?.string().orEmpty()
+                    throw ApiException(response.code, errorMessage(text, response.code))
+                }
+                response.body?.bytes() ?: ByteArray(0)
+            }
+        }
+
+    private suspend fun execute(
+        method: String,
+        path: String,
+        token: String?,
+        body: String?,
+    ): String = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(baseUrl + path.trimStart('/'))
+            .method(
+                method,
+                when {
+                    body != null -> body.toRequestBody(JSON_MEDIA_TYPE)
+                    method == "GET" -> null
+                    // OkHttp requires a body for POST, PATCH and DELETE with a payload.
+                    else -> ByteArray(0).toRequestBody(JSON_MEDIA_TYPE)
+                },
+            )
+        if (token != null) {
+            builder.header("Authorization", "Bearer $token")
+        }
+        http.newCall(builder.build()).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw ApiException(response.code, errorMessage(text, response.code))
+            }
+            text
+        }
+    }
+
+    private fun errorMessage(text: String, code: Int): String {
+        if (text.isBlank()) return "Request failed ($code)"
+        return try {
+            val root = json.parseToJsonElement(text) as? JsonObject
+            when (val message = root?.get("message")) {
+                is JsonPrimitive -> message.content
+                is JsonArray -> message.mapNotNull { (it as? JsonPrimitive)?.content }.joinToString("; ")
+                else -> "Request failed ($code)"
+            }
+        } catch (_: Exception) {
+            "Request failed ($code)"
+        }
+    }
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val OCTET_STREAM = "application/octet-stream".toMediaType()
+
+        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+}

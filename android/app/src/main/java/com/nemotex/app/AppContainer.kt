@@ -1,0 +1,147 @@
+package com.nemotex.app
+
+import android.app.Application
+import android.content.Context
+import android.os.Build
+import com.nemotex.app.data.assistant.AssistantRepository
+import com.nemotex.app.data.assistant.MlKitOnDeviceAssistant
+import com.nemotex.app.data.assistant.OnDeviceAssistant
+import com.nemotex.app.data.auth.AuthRepository
+import com.nemotex.app.data.auth.AuthState
+import com.nemotex.app.data.auth.EncryptedTokenStore
+import com.nemotex.app.data.call.CallRepository
+import com.nemotex.app.data.call.WebRtcCallEngine
+import com.nemotex.app.data.chat.ChatRepository
+import com.nemotex.app.data.local.NemotexDatabase
+import com.nemotex.app.data.nearby.NearbyChatRepository
+import com.nemotex.app.data.nearby.NearbyConnectionsTransport
+import com.nemotex.app.data.realtime.ChatSocket
+import com.nemotex.app.data.realtime.OkHttpChatSocket
+import com.nemotex.app.data.remote.ApiClient
+import com.nemotex.app.data.safety.SafetyRepository
+import com.nemotex.app.data.remote.AssistantApi
+import com.nemotex.app.data.remote.AuthApi
+import com.nemotex.app.data.remote.CallApi
+import com.nemotex.app.data.remote.ChatApi
+import com.nemotex.app.data.remote.HttpAssistantApi
+import com.nemotex.app.data.remote.HttpAuthApi
+import com.nemotex.app.data.remote.HttpCallApi
+import com.nemotex.app.data.remote.HttpChatApi
+import com.nemotex.app.data.remote.HttpPushApi
+import com.nemotex.app.data.remote.HttpSafetyApi
+import com.nemotex.app.data.remote.PushApi
+import com.nemotex.app.data.remote.SafetyApi
+import com.nemotex.app.push.FirebasePush
+import com.nemotex.app.push.PushRegistrar
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/** Manual dependency graph for the app. */
+class AppContainer(context: Context) {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appContext = context.applicationContext
+
+    private val database = NemotexDatabase.getInstance(context)
+    private val apiClient = ApiClient(BuildConfig.API_BASE_URL)
+    private val authApi: AuthApi = HttpAuthApi(apiClient)
+    val authRepository = AuthRepository(
+        api = authApi,
+        tokenStore = EncryptedTokenStore(context),
+        deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android device" },
+    )
+    private val chatApi: ChatApi = HttpChatApi(apiClient)
+    private val callApi: CallApi = HttpCallApi(apiClient)
+    private val assistantApi: AssistantApi = HttpAssistantApi(apiClient)
+    val assistantRepository = AssistantRepository(api = assistantApi, tokens = authRepository)
+    val onDeviceAssistant: OnDeviceAssistant = MlKitOnDeviceAssistant()
+    private val safetyApi: SafetyApi = HttpSafetyApi(apiClient)
+    val safetyRepository = SafetyRepository(api = safetyApi, tokens = authRepository)
+    private val pushApi: PushApi = HttpPushApi(apiClient)
+    private val pushRegistrar = PushRegistrar(pushApi, authRepository)
+    private val chatSocket: ChatSocket = OkHttpChatSocket(
+        url = realtimeUrl(BuildConfig.API_BASE_URL),
+        http = OkHttpClient.Builder()
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build(),
+        tokens = authRepository,
+        scope = appScope,
+    )
+    val nearbyChatRepository = NearbyChatRepository(
+        transport = NearbyConnectionsTransport(appContext),
+        conversations = database.conversationDao(),
+        messages = database.messageDao(),
+        scope = appScope,
+        identity = {
+            (authRepository.state.value as? AuthState.SignedIn)?.user?.profile?.displayName
+                ?.takeIf { it.isNotBlank() } ?: "NEMOTEX user"
+        },
+    )
+    val chatRepository = ChatRepository(
+        api = chatApi,
+        conversations = database.conversationDao(),
+        messages = database.messageDao(),
+        tokens = authRepository,
+        socket = chatSocket,
+        scope = appScope,
+        nearby = nearbyChatRepository,
+    )
+    val callRepository = CallRepository(
+        api = callApi,
+        tokens = authRepository,
+        socket = chatSocket,
+        scope = appScope,
+        engineFactory = { WebRtcCallEngine(appContext) },
+    )
+
+    init {
+        callRepository.start()
+        // Remove the push token before the session ends, while the token is still valid.
+        authRepository.setBeforeLogout { pushRegistrar.onSignOut() }
+        if (FirebasePush.isConfigured()) {
+            appScope.launch {
+                authRepository.state.collect { state ->
+                    if (state is AuthState.SignedIn) {
+                        val token = FirebasePush.currentToken(appContext) ?: return@collect
+                        pushRegistrar.register(token)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Called when FCM issues a new token for this device. */
+    fun onPushTokenRefreshed(token: String) {
+        appScope.launch {
+            pushRegistrar.register(token)
+        }
+    }
+}
+
+/** Turns the HTTP base URL (`…/v1/`) into the WebSocket endpoint (`…/v1/ws`). */
+internal fun realtimeUrl(apiBaseUrl: String): String {
+    val withSlash = if (apiBaseUrl.endsWith("/")) apiBaseUrl else "$apiBaseUrl/"
+    val wsBase = when {
+        withSlash.startsWith("https://") -> "wss://" + withSlash.removePrefix("https://")
+        withSlash.startsWith("http://") -> "ws://" + withSlash.removePrefix("http://")
+        else -> withSlash
+    }
+    return wsBase + "ws"
+}
+
+class NemotexApplication : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        FirebasePush.init(this)
+        container = AppContainer(this)
+        container.appScope.launch {
+            container.authRepository.restoreSession()
+        }
+    }
+}
