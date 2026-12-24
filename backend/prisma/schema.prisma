@@ -1,0 +1,354 @@
+// NEMOTEX database schema.
+// Phase 2 core: identity, profiles, devices and sessions.
+// Phase 3: conversations, participants and messages.
+// Phase 4: groups and roles, media attachments, disappearing messages.
+// Leftovers: email verification tokens, password reset tokens, push tokens.
+// Phase 5a: contacts and notification settings.
+// Phase 5b: optional phone number for SMS verification fallback.
+// Phase 8: avatar and pet studio choices on the profile.
+// Phase 9: stealth mode, reports, appeals and Emergency SOS.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum DevicePlatform {
+  ANDROID
+  WEB
+  DESKTOP
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+enum ParticipantRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum MessageKind {
+  TEXT
+  IMAGE
+  VIDEO
+  AUDIO
+  FILE
+}
+
+enum EmailTokenType {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+enum ReportReason {
+  SPAM
+  ABUSE
+  HARASSMENT
+  IMPERSONATION
+  OTHER
+}
+
+enum ModerationStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+enum AppealStatus {
+  OPEN
+  ACCEPTED
+  REJECTED
+}
+
+model User {
+  id            String    @id @default(uuid()) @db.Uuid
+  email         String    @unique
+  /// Optional E.164 phone number for SMS verification fallback.
+  phone         String?   @unique
+  username      String    @unique
+  passwordHash  String
+  emailVerified Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  profile        Profile?
+  devices        Device[]
+  sessions       Session[]
+  conversations  ConversationParticipant[]
+  sentMessages   Message[]               @relation("SentMessages")
+  uploadedMedia  MediaAttachment[]       @relation("UploadedMedia")
+  emailTokens    EmailToken[]
+  pushTokens     PushToken[]
+  contacts       Contact[]          @relation("OwnerContacts")
+  contactOf      Contact[]          @relation("ContactOf")
+  notificationSetting NotificationSetting?
+  reportsFiled   Report[]           @relation("FiledReports")
+  reportsAgainst Report[]           @relation("ReportsAgainst")
+  appeals        Appeal[]
+  emergencyContacts EmergencyContact[]
+  sosEvents      SosEvent[]
+}
+
+/// A saved contact in one user's personal address book. One row per pair:
+/// the owner sees the contact, and the contact does not see the owner.
+model Contact {
+  ownerId   String   @db.Uuid
+  contactId String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  owner   User @relation("OwnerContacts", fields: [ownerId], references: [id], onDelete: Cascade)
+  contact User @relation("ContactOf", fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, contactId])
+  @@index([ownerId])
+  @@index([contactId])
+}
+
+/// Per-user push notification choices. Missing row means both are enabled.
+model NotificationSetting {
+  userId         String   @id @db.Uuid
+  pushEnabled    Boolean  @default(true)
+  previewEnabled Boolean  @default(true)
+  /// Stealth Mode: pushes never show the sender name or the message text.
+  stealthEnabled Boolean  @default(false)
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// A user report about another user or one of their messages.
+/// Reports stay even when the message is deleted.
+model Report {
+  id             String           @id @default(uuid()) @db.Uuid
+  reporterId     String           @db.Uuid
+  reportedUserId String           @db.Uuid
+  messageId      String?          @db.Uuid
+  conversationId String?          @db.Uuid
+  reason         ReportReason
+  details        String?
+  status         ModerationStatus @default(OPEN)
+  resolutionNote String?
+  createdAt      DateTime         @default(now())
+  resolvedAt     DateTime?
+
+  reporter     User @relation("FiledReports", fields: [reporterId], references: [id], onDelete: Cascade)
+  reportedUser User @relation("ReportsAgainst", fields: [reportedUserId], references: [id], onDelete: Cascade)
+  appeals      Appeal[]
+
+  @@index([status, createdAt])
+  @@index([reporterId])
+}
+
+/// An appeal about a report, filed by the reporter or the reported user.
+model Appeal {
+  id             String       @id @default(uuid()) @db.Uuid
+  userId         String       @db.Uuid
+  reportId       String       @db.Uuid
+  text           String
+  status         AppealStatus @default(OPEN)
+  resolutionNote String?
+  createdAt      DateTime     @default(now())
+  resolvedAt     DateTime?
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status])
+}
+
+/// A phone number that receives the SMS alert when the user triggers SOS.
+model EmergencyContact {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  name      String
+  phone     String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, phone])
+  @@index([userId])
+}
+
+/// One SOS trigger. The alert SMS go to the user's emergency contacts.
+model SosEvent {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String   @db.Uuid
+  message          String?
+  latitude         Float?
+  longitude        Float?
+  contactsNotified Int      @default(0)
+  createdAt        DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+/// One-time code sent by email to verify an address or reset a password.
+/// Only the SHA-256 hash of the code is stored.
+model EmailToken {
+  id        String         @id @default(uuid()) @db.Uuid
+  userId    String         @db.Uuid
+  type      EmailTokenType
+  codeHash  String         @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime       @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+}
+
+/// Device token used to send push notifications through FCM.
+model PushToken {
+  token     String         @id
+  userId    String         @db.Uuid
+  platform  DevicePlatform @default(ANDROID)
+  createdAt DateTime       @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Profile {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @unique @db.Uuid
+  displayName String
+  bio         String?
+  avatarUrl   String?
+  /// Chosen pixel-art avatar options (Phase 8). Null means the default avatar.
+  avatarConfig Json?
+  /// Chosen pixel-art pet (Phase 8). Null means no pet.
+  pet          Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Device {
+  id         String         @id @default(uuid()) @db.Uuid
+  userId     String         @db.Uuid
+  name       String
+  platform   DevicePlatform
+  lastSeenAt DateTime       @default(now())
+  createdAt  DateTime       @default(now())
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions Session[]
+
+  @@index([userId])
+}
+
+model Session {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  deviceId         String    @db.Uuid
+  refreshTokenHash         String    @unique
+  previousRefreshTokenHash String?   @unique
+  expiresAt                DateTime
+  revokedAt                DateTime?
+  createdAt        DateTime  @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([deviceId])
+}
+
+model Conversation {
+  id                 String           @id @default(uuid()) @db.Uuid
+  type               ConversationType @default(DIRECT)
+  /// Group title. Always null for direct conversations.
+  title              String?
+  description        String?
+  /// Seconds after which new messages disappear. Null means off.
+  disappearingSeconds Int?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  participants ConversationParticipant[]
+  messages     Message[]
+  media        MediaAttachment[]
+
+  @@index([updatedAt])
+}
+
+model ConversationParticipant {
+  conversationId String   @db.Uuid
+  userId         String   @db.Uuid
+  joinedAt       DateTime @default(now())
+  /// Highest message sequence number this user has read in the conversation.
+  lastReadSeq    Int      @default(0)
+  role           ParticipantRole @default(MEMBER)
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id              String    @id @default(uuid()) @db.Uuid
+  /// Monotonic sequence used for ordering, history pages and read receipts.
+  seq             Int       @unique @default(autoincrement())
+  conversationId  String    @db.Uuid
+  senderId        String    @db.Uuid
+  /// Identifier created by the sender's device; retries reuse it.
+  clientMessageId String
+  /// Message text, or the caption of a message with an attachment.
+  body            String
+  kind            MessageKind @default(TEXT)
+  /// Set when the conversation has disappearing messages enabled.
+  expiresAt       DateTime?
+  createdAt       DateTime  @default(now())
+  editedAt        DateTime?
+  deletedAt       DateTime?
+
+  conversation Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User             @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  attachment   MediaAttachment?
+
+  @@unique([conversationId, clientMessageId])
+  @@index([conversationId, seq])
+  @@index([conversationId, expiresAt])
+}
+
+/// A private uploaded file. It is linked to a message when sent, and to a
+/// conversation so participants can be checked before any download.
+model MediaAttachment {
+  id             String      @id @default(uuid()) @db.Uuid
+  uploaderId     String      @db.Uuid
+  conversationId String?     @db.Uuid
+  messageId      String?     @unique @db.Uuid
+  kind           MessageKind
+  /// Content type detected from the file bytes, never from the client.
+  contentType    String
+  /// Sanitized display name only. It is never used as a storage path.
+  fileName       String
+  sizeBytes      Int
+  durationMs     Int?
+  /// Server-generated key in private storage.
+  storageKey     String      @unique
+  createdAt      DateTime    @default(now())
+
+  uploader     User          @relation("UploadedMedia", fields: [uploaderId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  message      Message?      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([uploaderId])
+  @@index([conversationId])
+}
