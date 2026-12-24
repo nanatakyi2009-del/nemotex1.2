@@ -1,0 +1,36 @@
+package com.nemotex.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import com.nemotex.app.navigation.NemotexNavHost
+import com.nemotex.app.ui.theme.NemotexTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val container = (application as NemotexApplication).container
+        setContent {
+            NemotexTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    NemotexNavHost(
+                        authRepository = container.authRepository,
+                        chatRepository = container.chatRepository,
+                        callRepository = container.callRepository,
+                        nearbyRepository = container.nearbyChatRepository,
+                        assistantRepository = container.assistantRepository,
+                        onDeviceAssistant = container.onDeviceAssistant,
+                        safetyRepository = container.safetyRepository,
+                    )
+                }
+            }
+        }
+    }
+}
