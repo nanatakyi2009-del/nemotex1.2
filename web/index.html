@@ -27,12 +27,20 @@
     <span id="who" class="who"></span>
   </header>
 
-  <main id="app" aria-live="polite">
+  <nav id="main-nav" class="main-nav hidden" aria-label="Sections">
+    <button type="button" class="nav-btn active" data-view="chats">Chats</button>
+    <button type="button" class="nav-btn" data-view="contacts">Contacts</button>
+    <button type="button" class="nav-btn" data-view="profile">Profile</button>
+    <button type="button" class="nav-btn" data-view="safety">Safety</button>
+    <button type="button" class="nav-btn" data-view="sos">SOS</button>
+  </nav>
+
+  <main id="app">
     <section id="view-auth" class="view">
       <h1 class="tagline">Private conversations, made yours.</h1>
       <div class="tabs" role="tablist">
-        <button id="tab-login" class="tab active" role="tab" aria-selected="true">Sign in</button>
-        <button id="tab-register" class="tab" role="tab" aria-selected="false">Create account</button>
+        <button id="tab-login" class="tab active" type="button" role="tab" aria-selected="true">Sign in</button>
+        <button id="tab-register" class="tab" type="button" role="tab" aria-selected="false">Create account</button>
       </div>
       <form id="login-form" class="card" autocomplete="on">
         <label for="login-identifier">Email or username</label>
@@ -59,12 +67,22 @@
     <section id="view-chats" class="view hidden">
       <div class="row">
         <h2>Chats</h2>
-        <button id="sign-out" class="secondary">Sign out</button>
+        <button id="new-group-toggle" type="button" class="secondary small">New group</button>
+        <button id="sign-out" type="button" class="secondary small">Sign out</button>
       </div>
       <form id="new-chat-form" class="row">
         <label class="sr-only" for="new-chat-username">Username</label>
-        <input id="new-chat-username" placeholder="Start a chat by username" autocomplete="off">
+        <input id="new-chat-username" placeholder="Start a chat by username" autocomplete="off" required>
         <button type="submit" class="primary small">New chat</button>
+      </form>
+      <form id="new-group-form" class="card hidden">
+        <label for="group-title">Group name</label>
+        <input id="group-title" maxlength="80" required>
+        <label for="group-description">Description (optional)</label>
+        <input id="group-description" maxlength="300">
+        <label for="group-members">Members (usernames, comma separated)</label>
+        <input id="group-members" placeholder="ada_lovelace, bob_builder" autocomplete="off" required>
+        <button type="submit" class="primary">Create group</button>
       </form>
       <p id="chats-error" class="error" role="alert"></p>
       <ul id="conversation-list" class="list"></ul>
@@ -73,18 +91,185 @@
 
     <section id="view-chat" class="view hidden">
       <div class="row">
-        <button id="chat-back" class="secondary">Back</button>
+        <button id="chat-back" type="button" class="secondary small">Back</button>
         <h2 id="chat-title">Chat</h2>
+        <button id="group-toggle" type="button" class="secondary small hidden" aria-expanded="false">Group info</button>
+      </div>
+      <div id="group-panel" class="card hidden">
+        <h3>Members</h3>
+        <ul id="group-members" class="list"></ul>
+        <form id="add-member-form" class="row">
+          <label class="sr-only" for="add-member-username">Add member by username</label>
+          <input id="add-member-username" placeholder="Add member by username" autocomplete="off" required>
+          <button type="submit" class="primary small">Add</button>
+        </form>
+        <p id="group-error" class="error" role="alert"></p>
+        <button id="leave-group" type="button" class="secondary small">Leave group</button>
       </div>
       <p id="chat-error" class="error" role="alert"></p>
       <div id="messages" class="messages"></div>
+      <div id="edit-bar" class="row hidden">
+        <span class="muted">Editing message</span>
+        <button id="edit-cancel" type="button" class="secondary small">Cancel</button>
+      </div>
       <form id="send-form" class="row">
         <label class="sr-only" for="send-input">Message</label>
         <input id="send-input" placeholder="Message" maxlength="4000" autocomplete="off">
-        <button type="submit" class="primary small">Send</button>
+        <button id="send-button" type="submit" class="primary small">Send</button>
       </form>
     </section>
+
+    <section id="view-contacts" class="view hidden">
+      <h2>Contacts</h2>
+      <form id="add-contact-form" class="row">
+        <label class="sr-only" for="add-contact-username">Username</label>
+        <input id="add-contact-username" placeholder="Add contact by username" autocomplete="off" required>
+        <button type="submit" class="primary small">Add</button>
+      </form>
+      <p id="contacts-error" class="error" role="alert"></p>
+      <ul id="contact-list" class="list"></ul>
+      <p id="contacts-empty" class="muted hidden">No contacts yet.</p>
+    </section>
+
+    <section id="view-profile" class="view hidden">
+      <h2>Profile</h2>
+      <p id="profile-account" class="muted"></p>
+      <form id="profile-form" class="card">
+        <label for="profile-name">Display name</label>
+        <input id="profile-name" maxlength="50" required>
+        <label for="profile-bio">Bio (optional)</label>
+        <textarea id="profile-bio" rows="2" maxlength="300"></textarea>
+
+        <h3>Avatar studio</h3>
+        <div class="studio">
+          <div id="avatar-preview" class="preview" aria-hidden="true"></div>
+          <div class="studio-options">
+            <label for="avatar-background">Background</label>
+            <select id="avatar-background"></select>
+            <label for="avatar-body">Color</label>
+            <select id="avatar-body"></select>
+            <label for="avatar-eyes">Eyes</label>
+            <select id="avatar-eyes"></select>
+            <label for="avatar-accessory">Accessory</label>
+            <select id="avatar-accessory"></select>
+          </div>
+        </div>
+
+        <h3>Pet studio</h3>
+        <div class="studio">
+          <div id="pet-preview" class="preview" aria-hidden="true"></div>
+          <div class="studio-options">
+            <label for="pet-species">Pet</label>
+            <select id="pet-species"></select>
+            <label for="pet-color">Color</label>
+            <select id="pet-color"></select>
+            <label for="pet-accessory">Accessory</label>
+            <select id="pet-accessory"></select>
+            <label for="pet-name">Pet name (1-20 characters)</label>
+            <input id="pet-name" maxlength="20">
+          </div>
+        </div>
+
+        <button type="submit" class="primary">Save profile</button>
+      </form>
+      <p id="profile-error" class="error" role="alert"></p>
+      <p id="profile-saved" class="muted" role="status"></p>
+
+      <div class="card">
+        <h3>Notifications</h3>
+        <label class="check"><input id="notify-push" type="checkbox"> Push notifications</label>
+        <label class="check"><input id="notify-preview" type="checkbox"> Show message preview</label>
+        <label class="check"><input id="notify-stealth" type="checkbox"> Stealth mode</label>
+        <p class="muted small-note">Stealth mode hides the sender name and message text from push notifications.</p>
+        <p id="notify-error" class="error" role="alert"></p>
+      </div>
+    </section>
+
+    <section id="view-safety" class="view hidden">
+      <h2>Reports and appeals</h2>
+      <p id="safety-error" class="error" role="alert"></p>
+
+      <h3>My reports</h3>
+      <ul id="report-list" class="list"></ul>
+      <p id="reports-empty" class="muted hidden">No reports yet.</p>
+
+      <div class="card">
+        <h3>Appeal a decision</h3>
+        <form id="appeal-form" class="stack">
+          <label for="appeal-report">Decided report</label>
+          <select id="appeal-report"></select>
+          <label for="appeal-text">Why should we review it? (10-1000 characters)</label>
+          <textarea id="appeal-text" rows="3" minlength="10" maxlength="1000" required></textarea>
+          <button id="appeal-submit" type="submit" class="primary">Send appeal</button>
+        </form>
+      </div>
+
+      <h3>My appeals</h3>
+      <ul id="appeal-list" class="list"></ul>
+      <p id="appeals-empty" class="muted hidden">No appeals yet.</p>
+
+      <div class="card">
+        <h3>Report a user</h3>
+        <form id="user-search-form" class="row">
+          <label class="sr-only" for="user-search-input">Search username</label>
+          <input id="user-search-input" placeholder="Search username" autocomplete="off" minlength="2" maxlength="30" required>
+          <button type="submit" class="primary small">Search</button>
+        </form>
+        <ul id="user-search-results" class="list"></ul>
+      </div>
+    </section>
+
+    <section id="view-sos" class="view hidden">
+      <h2>Emergency SOS</h2>
+      <p class="muted">An SOS sends one SMS to each saved contact (up to 5). This does not call emergency services.</p>
+      <div class="card">
+        <h3>Emergency contacts</h3>
+        <ul id="sos-contact-list" class="list"></ul>
+        <p id="sos-empty" class="muted hidden">No emergency contacts yet.</p>
+        <p id="sos-contacts-error" class="error" role="alert"></p>
+        <form id="add-sos-contact-form" class="stack">
+          <label for="sos-contact-name">Name</label>
+          <input id="sos-contact-name" maxlength="50" required>
+          <label for="sos-contact-phone">Phone (like +15551234567)</label>
+          <input id="sos-contact-phone" type="tel" placeholder="+15551234567" required>
+          <button type="submit" class="primary">Add contact</button>
+        </form>
+      </div>
+      <div class="card">
+        <h3>Send SOS</h3>
+        <label for="sos-message">Message (optional, up to 300 characters)</label>
+        <textarea id="sos-message" rows="2" maxlength="300"></textarea>
+        <label class="check"><input id="sos-location" type="checkbox" checked> Include my location if the browser allows it</label>
+        <button id="sos-send" type="button" class="danger">Send SOS</button>
+        <p id="sos-result" class="muted" role="status"></p>
+        <p id="sos-error" class="error" role="alert"></p>
+      </div>
+    </section>
   </main>
+
+  <dialog id="report-dialog" class="dialog" aria-labelledby="report-title">
+    <form id="report-form" class="stack">
+      <h3 id="report-title">Report</h3>
+      <p id="report-target" class="muted"></p>
+      <label for="report-reason">Reason</label>
+      <select id="report-reason">
+        <option value="SPAM">Spam</option>
+        <option value="ABUSE">Abuse</option>
+        <option value="HARASSMENT">Harassment</option>
+        <option value="IMPERSONATION">Impersonation</option>
+        <option value="OTHER">Other</option>
+      </select>
+      <label for="report-details">Details (optional, up to 500 characters)</label>
+      <textarea id="report-details" rows="3" maxlength="500"></textarea>
+      <p id="report-error" class="error" role="alert"></p>
+      <div class="row">
+        <button id="report-submit" type="submit" class="primary">Send report</button>
+        <button id="report-cancel" type="button" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <p id="toast" class="toast hidden" role="status"></p>
 
   <script type="module" src="/app.js"></script>
 </body>

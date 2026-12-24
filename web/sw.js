@@ -1,6 +1,7 @@
-// Minimal service worker for the NEMOTEX web client shell.
+// Service worker for the NEMOTEX web client shell.
 // API calls always go to the network; only the static shell is cached.
-const SHELL_CACHE = 'nemotex-shell-v1';
+// The cache is updated on each successful load so new versions arrive quickly.
+const SHELL_CACHE = 'nemotex-shell-v2';
 const SHELL_FILES = ['/', '/styles.css', '/app.js', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -23,6 +24,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request)),
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.ok) {
+          const copy = response.clone();
+          caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy));
+        }
+        return response;
+      })
+      .catch(() =>
+        caches.match(event.request).then((cached) => cached || caches.match('/')),
+      ),
   );
 });
