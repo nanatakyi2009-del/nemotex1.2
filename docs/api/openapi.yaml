@@ -1,0 +1,1804 @@
+openapi: 3.1.0
+info:
+  title: NEMOTEX API
+  version: 0.11.0
+  description: |
+    Phase 2-11 contract: identity, profiles, devices, sessions, email
+    verification, password reset, push tokens, direct and group messaging,
+    private media, disappearing messages, contacts, user search,
+    notification settings, voice/video call signaling, the AI assistant
+    (chat, smart replies, translation), the avatar and pet studio, Stealth
+    Mode, reports, appeals, moderation and Emergency SOS. All endpoints are
+    under /v1. The web client (Phase 11) is served as static files at `/` by
+    the same server; it uses these REST routes and does not add API paths.
+    Authenticated endpoints require `Authorization: Bearer <accessToken>`.
+    Errors use the NestJS shape `{ statusCode, message, error }`. Rate limits:
+    100 requests/min per client by default; 10/min for register and login;
+    30/min for refresh; 5/min for email verification and forgot-password
+    requests; 10/min for password reset.
+
+    Real-time events use a WebSocket at `/v1/ws`. Connect with the
+    `Authorization: Bearer <accessToken>` header. The server sends JSON events:
+    `{ "type": "connected", "userId" }`, `{ "type": "message.new",
+    "conversationId", "message": Message }`, `{ "type": "message.read",
+    "conversationId", "userId", "upToSeq" }` and `{ "type":
+    "conversation.updated", "conversationId" }` and `{ "type":
+    "message.updated", "conversationId", "message": Message }`. Clients may
+    send `{ "type": "ping" }` and receive `{ "type": "pong" }`. A missing,
+    invalid or revoked token is rejected with HTTP 401.
+servers:
+  - url: http://localhost:3000/v1
+paths:
+  /health:
+    get:
+      summary: Service health
+      responses:
+        '200':
+          description: Service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service]
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string, example: nemotex-api }
+  /auth/register:
+    post:
+      summary: Create an account and start a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Account created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { description: Email or username already registered }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/login:
+    post:
+      summary: Sign in with email or username
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { description: Invalid credentials }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/refresh:
+    post:
+      summary: Rotate a refresh token
+      description: |
+        Returns a new token pair. The old refresh token stops working.
+        Presenting an old token again is treated as token theft and revokes
+        every session of that user.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string, minLength: 32, maxLength: 256 }
+      responses:
+        '200':
+          description: New token pair
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPair' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { description: Invalid, expired or reused refresh token }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/logout:
+    post:
+      summary: End the current session
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Session revoked }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/email/verify/request:
+    post:
+      summary: Send a new verification code by email or SMS
+      description: |
+        Sends a 10-character code to the signed-in user's email address, or
+        by SMS when `channel` is `SMS` and the account has a phone number.
+        The code is valid for 24 hours and replaces any earlier code. The
+        server stores only the SHA-256 hash of the code. A registration also
+        sends a code automatically. If email delivery fails and the account
+        has a phone number, the registration code is sent by SMS instead.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                channel:
+                  type: string
+                  enum: [EMAIL, SMS]
+                  default: EMAIL
+      responses:
+        '204': { description: Code sent }
+        '400': { description: Email is already verified, or SMS was asked for without a phone number }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/email/verify:
+    post:
+      summary: Verify the email address with a code
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, minLength: 4, maxLength: 32 }
+      responses:
+        '200':
+          description: Email verified
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicUser' }
+        '400': { description: Invalid, used or expired code }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/password/forgot:
+    post:
+      summary: Send a password reset code
+      description: |
+        Always answers 204, also for unknown emails, so the endpoint cannot be
+        used to check which emails have accounts. The code is valid for 1 hour.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+      responses:
+        '204': { description: Request accepted }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/password/reset:
+    post:
+      summary: Set a new password with a reset code
+      description: |
+        Changes the password, marks the code as used and revokes every session
+        of that user. The client must sign in again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, code, newPassword]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+                code: { type: string, minLength: 4, maxLength: 32 }
+                newPassword: { type: string, minLength: 8, maxLength: 128 }
+      responses:
+        '204': { description: Password changed and sessions revoked }
+        '400': { description: Invalid or expired code }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /users/me:
+    get:
+      summary: Current account and profile
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      summary: Update own profile
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                displayName: { type: string, minLength: 1, maxLength: 50 }
+                bio: { type: ['string', 'null'], maxLength: 300 }
+                avatarUrl: { type: ['string', 'null'], format: uri, maxLength: 500 }
+                avatarConfig:
+                  oneOf: [{ $ref: '#/components/schemas/AvatarConfig' }, { type: 'null' }]
+                  description: Avatar studio choices. Null clears the custom avatar.
+                pet:
+                  oneOf: [{ $ref: '#/components/schemas/PetConfig' }, { type: 'null' }]
+                  description: Pet studio choices. Null removes the pet.
+                phone:
+                  type: ['string', 'null']
+                  pattern: '^\+[1-9]\d{7,14}$'
+                  description: E.164 phone number for SMS verification fallback. Null clears it.
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: Phone number is already in use }
+    delete:
+      summary: Delete own account and all data
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        '204': { description: Account deleted }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Wrong password or account not found }
+  /users/me/notifications:
+    get:
+      summary: Read own notification settings
+      description: A user without stored settings gets both switches on.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Notification settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      summary: Change own notification settings
+      description: |
+        At least one field is required; omitted fields keep their value.
+        When push is off, the server sends no push for new messages. When the
+        preview is off, the push says only that a message arrived.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                pushEnabled: { type: boolean }
+                previewEnabled: { type: boolean }
+                stealthEnabled:
+                  type: boolean
+                  description: Stealth Mode hides the sender name and the message text in pushes.
+      responses:
+        '200':
+          description: Stored settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /users/search:
+    get:
+      summary: Find users by username
+      description: |
+        Matches part of a username (case-insensitive), ordered by username.
+        The caller is excluded. Results never include email or private data.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 30
+            pattern: '^[a-z0-9_]+$'
+      responses:
+        '200':
+          description: Matching users (at most 20)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/UserSearchResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /contacts:
+    get:
+      summary: List own saved contacts
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Contacts, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Contact' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      summary: Save a user as a contact
+      description: The contact is personal and the other user is not notified.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username]
+              properties:
+                username:
+                  type: string
+                  pattern: '^[a-z0-9_]{3,30}$'
+                  description: Lowercased before lookup.
+      responses:
+        '201':
+          description: Contact saved
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Contact' }
+        '400': { description: Invalid username or the caller's own username }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: User not found }
+        '409': { description: User is already a contact }
+  /contacts/{userId}:
+    delete:
+      summary: Remove a contact from own list
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Contact removed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Contact not found in the caller's list }
+  /users/{id}:
+    get:
+      summary: Another user's public profile
+      description: Returns only public fields. Never includes email or password data.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Public profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicProfile' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: User not found }
+  /devices:
+    get:
+      summary: List own devices
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Devices
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/DeviceView' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /devices/{id}:
+    delete:
+      summary: Revoke a device and end its sessions
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Device sessions revoked }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Device not found or belongs to another user }
+  /conversations:
+    get:
+      summary: List own conversations with last message and unread count
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Conversations, newest activity first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Conversation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      summary: Find or create a direct conversation with a user
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username]
+              properties:
+                username: { type: string, pattern: '^[a-zA-Z0-9_]{3,30}$' }
+      responses:
+        '201':
+          description: Direct conversation (existing or new)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Conversation' }
+        '400': { description: Invalid username or conversation with yourself }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: User not found }
+  /conversations/groups:
+    post:
+      summary: Create a group conversation
+      description: |
+        The caller becomes OWNER. Listed members become MEMBER. Duplicate
+        usernames and the caller's own username are ignored. Delivers
+        `conversation.updated` over WebSocket.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, memberUsernames]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 80 }
+                description: { type: string, maxLength: 300 }
+                memberUsernames:
+                  type: array
+                  minItems: 1
+                  maxItems: 49
+                  items: { type: string, pattern: '^[a-zA-Z0-9_]{3,30}$' }
+                disappearingSeconds: { $ref: '#/components/schemas/DisappearingSeconds' }
+      responses:
+        '201':
+          description: Group conversation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Conversation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: A listed user was not found }
+  /conversations/{id}:
+    get:
+      summary: One conversation (participants only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Conversation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Conversation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Conversation not found or user is not a participant }
+    patch:
+      summary: Update group details or the disappearing-message timer
+      description: |
+        In a group only OWNER and ADMIN may change settings. In a direct chat
+        either participant may change only disappearingSeconds. Delivers
+        `conversation.updated` over WebSocket.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title: { type: string, minLength: 1, maxLength: 80 }
+                description: { type: string, maxLength: 300 }
+                disappearingSeconds: { $ref: '#/components/schemas/DisappearingSeconds' }
+      responses:
+        '200':
+          description: Updated conversation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Conversation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Not allowed to change this conversation }
+        '404': { description: Conversation not found or user is not a participant }
+  /conversations/{id}/members:
+    get:
+      summary: List group members with roles (group members only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Members ordered by join time
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/GroupMember' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Conversation not found or user is not a participant }
+    post:
+      summary: Add a member to a group (OWNER or ADMIN)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username]
+              properties:
+                username: { type: string, pattern: '^[a-zA-Z0-9_]{3,30}$' }
+      responses:
+        '201':
+          description: Added member
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GroupMember' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Not allowed to add members }
+        '404': { description: Group or user not found }
+        '409': { description: User is already a member }
+  /conversations/{id}/members/{userId}:
+    patch:
+      summary: Change a member role (OWNER only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role]
+              properties:
+                role: { type: string, enum: [ADMIN, MEMBER] }
+      responses:
+        '200':
+          description: Updated member
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GroupMember' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Only the owner can change roles }
+        '404': { description: Group or member not found }
+    delete:
+      summary: Remove a member or leave the group
+      description: |
+        OWNER and ADMIN may remove MEMBERs. Only OWNER may remove an ADMIN.
+        Any non-owner member may remove themselves. The owner cannot leave.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Member removed }
+        '400': { description: The owner cannot leave or be removed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Not allowed to remove this member }
+        '404': { description: Group or member not found }
+  /conversations/{id}/messages:
+    get:
+      summary: Message history (participants only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: beforeSeq
+          in: query
+          description: Return messages with seq lower than this value (older page).
+          schema: { type: integer, minimum: 1 }
+        - name: afterSeq
+          in: query
+          description: Return messages with seq higher than this value (newer page).
+          schema: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Messages ordered by seq ascending, plus hasMore
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages, hasMore]
+                properties:
+                  messages:
+                    type: array
+                    items: { $ref: '#/components/schemas/Message' }
+                  hasMore: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Conversation not found or user is not a participant }
+    post:
+      summary: Send a message
+      description: |
+        Idempotent per conversation and clientMessageId. Sending the same
+        clientMessageId again as the same sender returns the existing message.
+        Delivers `message.new` over WebSocket to all participants.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [clientMessageId]
+              properties:
+                clientMessageId: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+                body:
+                  type: string
+                  maxLength: 4000
+                  description: Message text, or the caption of a message with an attachment. Empty only when attachmentId is set.
+                attachmentId: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Message as stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Conversation not found, or attachment not found for this sender }
+        '409': { description: clientMessageId or attachment is already used }
+  /conversations/{id}/read:
+    post:
+      summary: Mark the conversation read up to a message sequence
+      description: |
+        Moves the read pointer forward only. Delivers `message.read` over
+        WebSocket to all participants.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [upToSeq]
+              properties:
+                upToSeq: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Stored read pointer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversationId, userId, upToSeq]
+                properties:
+                  conversationId: { type: string, format: uuid }
+                  userId: { type: string, format: uuid }
+                  upToSeq: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Conversation not found or user is not a participant }
+  /conversations/{id}/messages/{messageId}:
+    patch:
+      summary: Edit an own message
+      description: |
+        Only the sender may edit a message that is not deleted. Sets
+        `editedAt`. Delivers `message.updated` over WebSocket to participants.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: messageId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [body]
+              properties:
+                body: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        '200':
+          description: Edited message
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+        '400': { description: Empty body or message is deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Not the sender of this message }
+        '404': { description: Conversation or message not found }
+    delete:
+      summary: Delete an own message for everyone
+      description: |
+        Soft-deletes the message: the body becomes empty and `deletedAt` is set.
+        An attachment file and its row are removed. Repeating the call is
+        harmless. Delivers `message.updated` over WebSocket to participants.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: messageId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Message deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Not the sender of this message }
+        '404': { description: Conversation or message not found }
+  /push/tokens:
+    post:
+      summary: Register a device push token
+      description: |
+        Stores the FCM token for the signed-in user. The server sends push
+        notifications for new messages to offline participants when
+        `FCM_SERVICE_ACCOUNT_JSON` is configured.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, platform]
+              properties:
+                token: { type: string, minLength: 8, maxLength: 4096 }
+                platform: { type: string, enum: [ANDROID, WEB, DESKTOP] }
+      responses:
+        '204': { description: Token stored }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    delete:
+      summary: Remove a device push token
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: { type: string, minLength: 8, maxLength: 4096 }
+      responses:
+        '204': { description: Token removed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /media:
+    post:
+      summary: Upload a private file
+      description: |
+        Send the raw file bytes as the request body with Content-Type
+        application/octet-stream. The server detects the type from the bytes;
+        accepted types are JPEG, PNG, GIF, WebP, MP4/M4A, OGG, FLAC, WebM audio,
+        MP3 and PDF. Other types are rejected. Maximum size is 25 MiB. The
+        returned attachment is visible only to its uploader until it is sent in
+        a message.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: fileName
+          in: query
+          description: Display name hint. Sanitized by the server.
+          schema: { type: string, maxLength: 200 }
+        - name: durationMs
+          in: query
+          description: Duration hint for audio and voice messages.
+          schema: { type: integer, minimum: 0, maximum: 3600000 }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '201':
+          description: Stored attachment metadata
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Attachment' }
+        '400': { description: Empty file or unsupported type }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: File is larger than 25 MiB }
+  /media/{id}:
+    get:
+      summary: Download a private file
+      description: |
+        Allowed for participants of the conversation once the attachment is
+        sent in a message, and for the uploader before it is sent. Expired
+        disappearing messages are removed and return 404.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: File bytes with the detected content type
+          headers:
+            X-Content-Type-Options:
+              schema: { type: string, example: nosniff }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Media not found or not visible to this user }
+    delete:
+      summary: Cancel an upload that is not attached to a message yet
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Upload removed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Upload not found, not owned, or already sent }
+  /calls/config:
+    get:
+      summary: Get call settings and ICE servers
+      description: |
+        Tells the client whether calls are on and which STUN/TURN servers to
+        use. Calls are off when the server has no `CALL_ICE_SERVERS` setting.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Call settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CallConfig' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /calls:
+    post:
+      summary: Start a voice or video call in a direct chat
+      description: |
+        Creates a ringing call with the caller's SDP offer and sends
+        `call.incoming` to the other participant over the WebSocket. Calls are
+        available in direct conversations only while no participant is in
+        another call. Media travels peer to peer over WebRTC.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StartCallRequest' }
+      responses:
+        '201':
+          description: Ringing call
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Call' }
+        '400': { description: Invalid input or group conversation }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Conversation not found or not visible }
+        '409': { description: One of the users is already in a call }
+        '503': { description: Calls are not enabled on this server }
+  /calls/{id}:
+    get:
+      summary: Get call state
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Call state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Call' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Call not found or not a participant }
+  /calls/{id}/answer:
+    post:
+      summary: Answer a ringing call with an SDP answer
+      description: |
+        Callee only. Marks the call ACTIVE and sends `call.answered` with the
+        SDP answer to the caller.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AnswerCallRequest' }
+      responses:
+        '200':
+          description: Active call
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Call' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Only the callee can answer }
+        '404': { description: Call not found or not a participant }
+        '409': { description: Call is not ringing }
+  /calls/{id}/ice:
+    post:
+      summary: Send one ICE candidate
+      description: Relays the candidate to the other participant as `call.ice`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IceCandidate' }
+      responses:
+        '204': { description: Candidate relayed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Call not found or not a participant }
+        '409': { description: Call has ended }
+  /calls/{id}/decline:
+    post:
+      summary: Decline a ringing call
+      description: Callee only. Sends `call.declined` to the caller.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Call declined }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Only the callee can decline }
+        '404': { description: Call not found or not a participant }
+        '409': { description: Call is not ringing }
+  /calls/{id}/end:
+    post:
+      summary: End or cancel a call
+      description: Either participant. Sends `call.ended` to the other side.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Call ended }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Call not found or not a participant }
+  /assistant/config:
+    get:
+      summary: Get AI assistant availability
+      description: |
+        Tells the client whether the AI assistant is on. The assistant is off
+        when the server has no `ARK_API_KEY` or no `ARK_MODEL` setting.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Assistant settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssistantConfig' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /assistant/chat:
+    post:
+      summary: Chat with the AI assistant
+      description: |
+        Sends the conversation so far to the assistant and returns its reply.
+        When `conversationId` is given, the assistant sees recent messages of
+        that chat only if the caller is a participant. Limited to 30 requests
+        per minute.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssistantChatRequest' }
+      responses:
+        '200':
+          description: Assistant reply
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssistantReply' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Conversation not found or not a participant }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502': { description: The AI provider failed or returned no answer }
+        '503': { description: AI assistant is not enabled on this server }
+  /assistant/smart-replies:
+    post:
+      summary: Suggest short replies for a chat
+      description: |
+        Returns up to three short reply suggestions based on the recent
+        messages of the chat. The caller must be a participant. An empty chat
+        returns an empty list. Limited to 30 requests per minute.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SmartRepliesRequest' }
+      responses:
+        '200':
+          description: Reply suggestions
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SmartReplies' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Conversation not found or not a participant }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502': { description: The AI provider failed }
+        '503': { description: AI assistant is not enabled on this server }
+  /assistant/translate:
+    post:
+      summary: Translate one message
+      description: |
+        Translates text to the target language. The text is not stored and no
+        chat is read. Limited to 30 requests per minute.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TranslateRequest' }
+      responses:
+        '200':
+          description: Translation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Translation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502': { description: The AI provider failed or returned no answer }
+        '503': { description: AI assistant is not enabled on this server }
+  /reports:
+    post:
+      summary: Report a message or a user
+      description: |
+        Reports a message (caller must be in its chat and not its sender) or a
+        user (not yourself). Limited to 20 reports per minute.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateReportRequest' }
+      responses:
+        '201':
+          description: Report filed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Message or user not found }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /reports/me:
+    get:
+      summary: Reports filed by the caller and reports about the caller
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Report list with the caller's role
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Report' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /appeals:
+    post:
+      summary: Appeal a resolved report
+      description: |
+        The reporter or the reported user may appeal a report after moderation
+        decides it. One open appeal per person per report.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reportId, text]
+              properties:
+                reportId: { type: string, format: uuid }
+                text: { type: string, minLength: 10, maxLength: 1000 }
+      responses:
+        '201':
+          description: Appeal filed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appeal' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Report not found or not about the caller }
+        '409': { description: An open appeal already exists }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /appeals/me:
+    get:
+      summary: Own appeals
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Appeal list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Appeal' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /sos/contacts:
+    get:
+      summary: List own emergency contacts
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Emergency contacts
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/EmergencyContact' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      summary: Add an emergency contact
+      description: Up to 5 contacts. The phone number is an E.164 number.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, phone]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 50 }
+                phone: { type: string, pattern: '^\+[1-9]\d{7,14}$' }
+      responses:
+        '201':
+          description: Contact saved
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmergencyContact' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: That phone number is already an emergency contact }
+  /sos/contacts/{id}:
+    delete:
+      summary: Remove an own emergency contact
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Contact removed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Contact not found }
+  /sos/trigger:
+    post:
+      summary: Send an Emergency SOS alert
+      description: |
+        Sends one SMS alert to every saved emergency contact through the server
+        SMS transport, with the optional message and map link, and stores the
+        event. Answers with the number of contacts notified. Limited to 10
+        triggers per minute.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                message: { type: string, maxLength: 300 }
+                latitude: { type: number, minimum: -90, maximum: 90 }
+                longitude: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        '200':
+          description: SOS event stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SosResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /moderation/reports:
+    get:
+      summary: List reports (moderator only)
+      description: Open only to signed-in accounts whose email is in MODERATION_EMAILS.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [OPEN, RESOLVED, DISMISSED] }
+      responses:
+        '200':
+          description: Reports
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Report' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Not a moderator }
+  /moderation/reports/{id}/resolve:
+    post:
+      summary: Resolve or dismiss a report (moderator only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, enum: [RESOLVED, DISMISSED] }
+                note: { type: string, maxLength: 300 }
+      responses:
+        '200':
+          description: Updated report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Not a moderator }
+        '404': { description: Report not found }
+  /moderation/appeals:
+    get:
+      summary: List appeals (moderator only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [OPEN, ACCEPTED, REJECTED] }
+      responses:
+        '200':
+          description: Appeals
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Appeal' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Not a moderator }
+  /moderation/appeals/{id}/resolve:
+    post:
+      summary: Accept or reject an appeal (moderator only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACCEPTED, REJECTED] }
+                note: { type: string, maxLength: 300 }
+      responses:
+        '200':
+          description: Updated appeal
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appeal' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Not a moderator }
+        '404': { description: Appeal not found }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    BadRequest:
+      description: Validation failed
+    Unauthorized:
+      description: Missing, invalid, expired or revoked access token
+    TooManyRequests:
+      description: Rate limit exceeded
+  schemas:
+    DevicePlatform:
+      type: string
+      enum: [ANDROID, WEB, DESKTOP]
+    Device:
+      type: object
+      additionalProperties: false
+      required: [name, platform]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        platform: { $ref: '#/components/schemas/DevicePlatform' }
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, username, password, displayName]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        username:
+          type: string
+          pattern: '^[a-z0-9_]{3,30}$'
+          description: Lowercased before storage.
+        password: { type: string, minLength: 8, maxLength: 128 }
+        displayName: { type: string, minLength: 1, maxLength: 50 }
+        phone:
+          type: string
+          pattern: '^\+[1-9]\d{7,14}$'
+          description: Optional E.164 phone number for SMS verification fallback.
+        device: { $ref: '#/components/schemas/Device' }
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [identifier, password]
+      properties:
+        identifier:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: Email or username. Lowercased before lookup.
+        password: { type: string, minLength: 1, maxLength: 128 }
+        device: { $ref: '#/components/schemas/Device' }
+    TokenPair:
+      type: object
+      required: [accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt]
+      properties:
+        accessToken: { type: string }
+        accessTokenExpiresAt: { type: string, format: date-time }
+        refreshToken: { type: string }
+        refreshTokenExpiresAt: { type: string, format: date-time }
+    AvatarConfig:
+      type: object
+      additionalProperties: false
+      required: [background, body, eyes, accessory]
+      properties:
+        background: { type: string, enum: [navy, coral, turquoise, mist, plum] }
+        body: { type: string, enum: [coral, turquoise, mist, gold, lilac] }
+        eyes: { type: string, enum: [dot, wide, sleepy, happy, star] }
+        accessory: { type: string, enum: [none, hat, glasses, headphones, crown] }
+    PetConfig:
+      type: object
+      additionalProperties: false
+      required: [species, color, accessory, name]
+      properties:
+        species: { type: string, enum: [cat, dog, bunny, bot, dragon] }
+        color: { type: string, enum: [navy, coral, turquoise, mist, gold] }
+        accessory: { type: string, enum: [none, bow, scarf, sparkle] }
+        name: { type: string, minLength: 1, maxLength: 20 }
+    ProfileView:
+      type: object
+      required: [displayName, bio, avatarUrl, avatarConfig, pet]
+      properties:
+        displayName: { type: string }
+        bio: { type: ['string', 'null'] }
+        avatarUrl: { type: ['string', 'null'] }
+        avatarConfig:
+          oneOf: [{ $ref: '#/components/schemas/AvatarConfig' }, { type: 'null' }]
+        pet:
+          oneOf: [{ $ref: '#/components/schemas/PetConfig' }, { type: 'null' }]
+    PublicUser:
+      type: object
+      required: [id, email, phone, username, emailVerified, createdAt, profile]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        phone: { type: ['string', 'null'] }
+        username: { type: string }
+        emailVerified: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        profile: { $ref: '#/components/schemas/ProfileView' }
+    UserSearchResult:
+      type: object
+      required: [id, username, displayName, avatarUrl]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        displayName: { type: string }
+        avatarUrl: { type: ['string', 'null'] }
+    Contact:
+      type: object
+      required: [userId, username, displayName, avatarUrl, addedAt]
+      properties:
+        userId: { type: string, format: uuid }
+        username: { type: string }
+        displayName: { type: string }
+        avatarUrl: { type: ['string', 'null'] }
+        addedAt: { type: string, format: date-time }
+    NotificationSettings:
+      type: object
+      required: [pushEnabled, previewEnabled, stealthEnabled]
+      properties:
+        pushEnabled: { type: boolean }
+        previewEnabled: { type: boolean }
+        stealthEnabled: { type: boolean }
+    CreateReportRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: { type: string, enum: [SPAM, ABUSE, HARASSMENT, IMPERSONATION, OTHER] }
+        reportedUserId: { type: string, format: uuid }
+        messageId: { type: string, format: uuid }
+        conversationId: { type: string, format: uuid }
+        details: { type: string, maxLength: 500 }
+      description: Give messageId or reportedUserId. messageId needs membership in its chat.
+    Report:
+      type: object
+      required:
+        [id, reporterId, reportedUserId, reportedUsername, reportedDisplayName,
+         messageId, conversationId, reason, details, status, resolutionNote, role,
+         createdAt, resolvedAt]
+      properties:
+        id: { type: string, format: uuid }
+        reporterId: { type: string, format: uuid }
+        reportedUserId: { type: string, format: uuid }
+        reportedUsername: { type: string }
+        reportedDisplayName: { type: string }
+        messageId: { type: ['string', 'null'], format: uuid }
+        conversationId: { type: ['string', 'null'], format: uuid }
+        reason: { type: string, enum: [SPAM, ABUSE, HARASSMENT, IMPERSONATION, OTHER] }
+        details: { type: ['string', 'null'] }
+        status: { type: string, enum: [OPEN, RESOLVED, DISMISSED] }
+        resolutionNote: { type: ['string', 'null'] }
+        role: { type: string, enum: [REPORTER, REPORTED] }
+        createdAt: { type: string, format: date-time }
+        resolvedAt: { type: ['string', 'null'], format: date-time }
+    Appeal:
+      type: object
+      required: [id, userId, reportId, text, status, resolutionNote, createdAt, resolvedAt]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        reportId: { type: string, format: uuid }
+        text: { type: string }
+        status: { type: string, enum: [OPEN, ACCEPTED, REJECTED] }
+        resolutionNote: { type: ['string', 'null'] }
+        createdAt: { type: string, format: date-time }
+        resolvedAt: { type: ['string', 'null'], format: date-time }
+    EmergencyContact:
+      type: object
+      required: [id, name, phone, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        phone: { type: string }
+        createdAt: { type: string, format: date-time }
+    SosResult:
+      type: object
+      required: [id, contactsNotified, totalContacts, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        contactsNotified: { type: integer }
+        totalContacts: { type: integer }
+        createdAt: { type: string, format: date-time }
+    IceServer:
+      type: object
+      required: [urls]
+      properties:
+        urls:
+          type: array
+          items: { type: string }
+        username: { type: string }
+        credential: { type: string }
+    CallConfig:
+      type: object
+      required: [enabled, iceServers]
+      properties:
+        enabled: { type: boolean }
+        iceServers:
+          type: array
+          items: { $ref: '#/components/schemas/IceServer' }
+    AssistantConfig:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+    AssistantMessage:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role: { type: string, enum: [user, assistant] }
+        content: { type: string, minLength: 1, maxLength: 4000 }
+    AssistantChatRequest:
+      type: object
+      additionalProperties: false
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: { $ref: '#/components/schemas/AssistantMessage' }
+        conversationId: { type: string, format: uuid }
+    AssistantReply:
+      type: object
+      required: [reply]
+      properties:
+        reply: { type: string }
+    SmartRepliesRequest:
+      type: object
+      additionalProperties: false
+      required: [conversationId]
+      properties:
+        conversationId: { type: string, format: uuid }
+    SmartReplies:
+      type: object
+      required: [suggestions]
+      properties:
+        suggestions:
+          type: array
+          maxItems: 3
+          items: { type: string }
+    TranslateRequest:
+      type: object
+      additionalProperties: false
+      required: [text, targetLanguage]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 4000 }
+        targetLanguage: { type: string, pattern: '^[A-Za-z][A-Za-z -]{1,34}$' }
+    Translation:
+      type: object
+      required: [translatedText]
+      properties:
+        translatedText: { type: string }
+    StartCallRequest:
+      type: object
+      additionalProperties: false
+      required: [conversationId, kind, sdpOffer]
+      properties:
+        conversationId: { type: string, format: uuid }
+        kind: { type: string, enum: [AUDIO, VIDEO] }
+        sdpOffer: { type: string, minLength: 1, maxLength: 20000 }
+    AnswerCallRequest:
+      type: object
+      additionalProperties: false
+      required: [sdpAnswer]
+      properties:
+        sdpAnswer: { type: string, minLength: 1, maxLength: 20000 }
+    IceCandidate:
+      type: object
+      additionalProperties: false
+      required: [candidate]
+      properties:
+        candidate: { type: string, minLength: 1, maxLength: 4000 }
+        sdpMid: { type: string, maxLength: 64 }
+        sdpMLineIndex: { type: integer, minimum: 0 }
+    Call:
+      type: object
+      required: [id, conversationId, kind, status, callerId, calleeId, createdAt, answeredAt, endedAt]
+      properties:
+        id: { type: string, format: uuid }
+        conversationId: { type: string, format: uuid }
+        kind: { type: string, enum: [AUDIO, VIDEO] }
+        status: { type: string, enum: [RINGING, ACTIVE, ENDED, DECLINED] }
+        callerId: { type: string, format: uuid }
+        calleeId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        answeredAt: { type: ['string', 'null'], format: date-time }
+        endedAt: { type: ['string', 'null'], format: date-time }
+    PublicProfile:
+      type: object
+      required: [id, username, displayName, bio, avatarUrl, avatarConfig, pet, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        displayName: { type: string }
+        bio: { type: ['string', 'null'] }
+        avatarUrl: { type: ['string', 'null'] }
+        avatarConfig:
+          oneOf: [{ $ref: '#/components/schemas/AvatarConfig' }, { type: 'null' }]
+        pet:
+          oneOf: [{ $ref: '#/components/schemas/PetConfig' }, { type: 'null' }]
+        createdAt: { type: string, format: date-time }
+    AuthResult:
+      type: object
+      required: [user, tokens]
+      properties:
+        user: { $ref: '#/components/schemas/PublicUser' }
+        tokens: { $ref: '#/components/schemas/TokenPair' }
+    DeviceView:
+      type: object
+      required: [id, name, platform, lastSeenAt, createdAt, current]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        platform: { $ref: '#/components/schemas/DevicePlatform' }
+        lastSeenAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        current: { type: boolean }
+    Peer:
+      type: object
+      required: [id, username, displayName, avatarUrl, avatarConfig]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        displayName: { type: string }
+        avatarUrl: { type: ['string', 'null'] }
+        avatarConfig:
+          oneOf: [{ $ref: '#/components/schemas/AvatarConfig' }, { type: 'null' }]
+    DisappearingSeconds:
+      type: integer
+      description: Seconds before new messages disappear. 0 turns it off.
+      enum: [0, 60, 3600, 86400, 604800]
+    Attachment:
+      type: object
+      required: [id, kind, contentType, fileName, sizeBytes, durationMs, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [TEXT, IMAGE, VIDEO, AUDIO, FILE] }
+        contentType: { type: string }
+        fileName: { type: string }
+        sizeBytes: { type: integer }
+        durationMs: { type: ['integer', 'null'] }
+        createdAt: { type: string, format: date-time }
+    GroupMember:
+      type: object
+      required: [userId, username, displayName, avatarUrl, role, joinedAt]
+      properties:
+        userId: { type: string, format: uuid }
+        username: { type: string }
+        displayName: { type: string }
+        avatarUrl: { type: ['string', 'null'] }
+        role: { type: string, enum: [OWNER, ADMIN, MEMBER] }
+        joinedAt: { type: string, format: date-time }
+    Message:
+      type: object
+      required:
+        [id, seq, conversationId, senderId, clientMessageId, body, kind,
+         expiresAt, createdAt, editedAt, deletedAt, attachment]
+      properties:
+        id: { type: string, format: uuid }
+        seq: { type: integer }
+        conversationId: { type: string, format: uuid }
+        senderId: { type: string, format: uuid }
+        clientMessageId: { type: string }
+        body: { type: string }
+        kind: { type: string, enum: [TEXT, IMAGE, VIDEO, AUDIO, FILE] }
+        expiresAt: { type: ['string', 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        editedAt: { type: ['string', 'null'], format: date-time }
+        deletedAt: { type: ['string', 'null'], format: date-time }
+        attachment:
+          oneOf:
+            - { $ref: '#/components/schemas/Attachment' }
+            - { type: 'null' }
+    Conversation:
+      type: object
+      required:
+        [id, type, title, description, disappearingSeconds, createdAt, updatedAt,
+         peer, lastMessage, unreadCount, myLastReadSeq, peerLastReadSeq,
+         myRole, memberCount]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [DIRECT, GROUP] }
+        title: { type: ['string', 'null'] }
+        description: { type: ['string', 'null'] }
+        disappearingSeconds: { type: ['integer', 'null'] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        peer: { $ref: '#/components/schemas/Peer' }
+        lastMessage:
+          oneOf:
+            - { $ref: '#/components/schemas/Message' }
+            - { type: 'null' }
+        unreadCount: { type: integer }
+        myLastReadSeq: { type: integer }
+        peerLastReadSeq: { type: ['integer', 'null'] }
+        myRole: { type: string, enum: [OWNER, ADMIN, MEMBER] }
+        memberCount: { type: integer }
