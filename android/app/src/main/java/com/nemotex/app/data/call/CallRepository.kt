@@ -99,9 +99,20 @@ class CallRepository(
      * Starts an outgoing call. Throws when the server cannot be reached or
      * refuses the call; the error resource is set in that case.
      */
-    suspend fun startCall(conversationId: String, kind: String, peerName: String) {
+    suspend fun startCall(
+        conversationId: String,
+        kind: String,
+        peerName: String,
+        permissionsGranted: Boolean = true,
+    ) {
         if (_state.value != CallState.Idle) return
         _errorRes.value = null
+        // The UI performs the platform permission check. This repository guard
+        // also prevents any capture engine from being created after denial.
+        if (!permissionsGranted) {
+            _errorRes.value = R.string.error_call_permissions
+            throw IllegalStateException("Call capture permission was denied")
+        }
         val config = tokens.withToken { token -> api.config(token) }
         if (!config.enabled) {
             _errorRes.value = R.string.error_calls_disabled
@@ -158,10 +169,14 @@ class CallRepository(
     }
 
     /** Callee accepts the ringing call with an SDP answer. */
-    suspend fun accept() {
+    suspend fun accept(permissionsGranted: Boolean = true) {
         val current = _state.value as? CallState.Incoming ?: return
         val callId = current.session.callId ?: return
         _errorRes.value = null
+        if (!permissionsGranted) {
+            _errorRes.value = R.string.error_call_permissions
+            throw IllegalStateException("Call capture permission was denied")
+        }
         val config = tokens.withToken { token -> api.config(token) }
         if (!config.enabled) {
             _errorRes.value = R.string.error_calls_disabled

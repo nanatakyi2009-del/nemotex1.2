@@ -19,6 +19,8 @@ import com.google.android.gms.nearby.connection.Strategy
 interface NearbyTransport {
     fun start(identity: String, onEvent: (NearbyEvent) -> Unit)
     fun connect(endpointId: String)
+    fun accept(endpointId: String)
+    fun reject(endpointId: String)
     fun send(endpointId: String, text: String)
     fun stop()
 }
@@ -26,6 +28,8 @@ interface NearbyTransport {
 sealed interface NearbyEvent {
     data class PeerFound(val endpointId: String, val name: String) : NearbyEvent
     data class PeerLost(val endpointId: String) : NearbyEvent
+    data class PairingRequested(val endpointId: String, val name: String) : NearbyEvent
+    data class PairingExpired(val endpointId: String) : NearbyEvent
     data class Connected(val endpointId: String, val name: String) : NearbyEvent
     data class Disconnected(val endpointId: String) : NearbyEvent
     data class Message(val endpointId: String, val text: String) : NearbyEvent
@@ -52,14 +56,14 @@ class NearbyConnectionsTransport(private val context: Context) : NearbyTransport
         val lifecycle = object : ConnectionLifecycleCallback() {
             override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
                 peerNames[endpointId] = info.endpointName
-                // Both phones accept automatically; the Connect button decides when.
-                client.acceptConnection(endpointId, payloadCallback)
+                onEvent(NearbyEvent.PairingRequested(endpointId, info.endpointName))
             }
 
             override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
                 if (result.status.isSuccess) {
                     onEvent(NearbyEvent.Connected(endpointId, peerNames[endpointId] ?: endpointId))
                 } else {
+                    onEvent(NearbyEvent.PairingExpired(endpointId))
                     onEvent(NearbyEvent.Failed)
                 }
             }
@@ -107,6 +111,16 @@ class NearbyConnectionsTransport(private val context: Context) : NearbyTransport
     override fun connect(endpointId: String) {
         val lifecycle = connectionCallback ?: return
         client.requestConnection(identity, endpointId, lifecycle)
+    }
+
+    override fun accept(endpointId: String) {
+        runCatching { client.acceptConnection(endpointId, payloadCallback) }
+    }
+
+    override fun reject(endpointId: String) {
+        runCatching { client.rejectConnection(endpointId) }
+        peerNames.remove(endpointId)
+        eventSink?.invoke(NearbyEvent.Disconnected(endpointId))
     }
 
     override fun send(endpointId: String, text: String) {

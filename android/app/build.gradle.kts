@@ -17,10 +17,31 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        // Local API from the Android emulator. Override with
-        // -PnemotexApiBaseUrl=https://your-host/v1/ for a device or a real server.
-        val apiBaseUrl = (project.findProperty("nemotexApiBaseUrl") as String?)
-            ?: "http://10.0.2.2:3000/v1/"
+        // Environment override:
+        //   emulator: http://10.0.2.2:3000/v1/
+        //   physical LAN: http://<phone-reachable-host>:3000/v1/
+        //   production: https://your-domain.example/v1/
+        val configuredApiBaseUrl = (project.findProperty("nemotexApiBaseUrl") as String?)
+            ?.trim()
+            ?.trimEnd('/')
+            ?.plus("/")
+        val apiBaseUrl = configuredApiBaseUrl ?: "http://10.0.2.2:3000/v1/"
+        val apiEnvironment = (project.findProperty("nemotexApiEnvironment") as String?)
+            ?.trim()
+            ?.lowercase()
+            ?: if (configuredApiBaseUrl?.startsWith("https://") == true) "production" else "development"
+        require(
+            apiBaseUrl.startsWith("https://") ||
+                apiBaseUrl.startsWith("http://10.0.2.2:") ||
+                apiBaseUrl.startsWith("http://192.168.") ||
+                apiBaseUrl.startsWith("http://10.") ||
+                apiBaseUrl.startsWith("http://172."),
+        ) { "nemotexApiBaseUrl must be HTTPS, the Android emulator host, or an RFC1918 LAN host" }
+        if (apiEnvironment == "production") {
+            require(apiBaseUrl.startsWith("https://")) {
+                "Production API configuration must use HTTPS"
+            }
+        }
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
 
         // Optional Firebase Cloud Messaging values. When all are empty, push

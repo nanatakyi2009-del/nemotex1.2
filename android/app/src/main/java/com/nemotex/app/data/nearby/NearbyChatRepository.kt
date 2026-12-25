@@ -21,6 +21,7 @@ data class NearbyPeer(val endpointId: String, val name: String)
 data class NearbyUiState(
     val active: Boolean = false,
     val peers: List<NearbyPeer> = emptyList(),
+    val pairingRequests: List<NearbyPeer> = emptyList(),
     val connected: List<NearbyPeer> = emptyList(),
     @param:StringRes val errorRes: Int? = null,
     val openedConversationId: String? = null,
@@ -73,6 +74,20 @@ class NearbyChatRepository(
         transport.connect(endpointId)
     }
 
+    fun approvePairing(endpointId: String) {
+        transport.accept(endpointId)
+        _state.update { state ->
+            state.copy(pairingRequests = state.pairingRequests.filterNot { it.endpointId == endpointId })
+        }
+    }
+
+    fun rejectPairing(endpointId: String) {
+        transport.reject(endpointId)
+        _state.update { state ->
+            state.copy(pairingRequests = state.pairingRequests.filterNot { it.endpointId == endpointId })
+        }
+    }
+
     fun consumeOpenedConversation() {
         _state.update { it.copy(openedConversationId = null) }
     }
@@ -113,6 +128,21 @@ class NearbyChatRepository(
                 names.remove(event.endpointId)
                 _state.update { state ->
                     state.copy(peers = state.peers.filterNot { it.endpointId == event.endpointId })
+                }
+                is NearbyEvent.PairingRequested -> {
+                    names[event.endpointId] = event.name
+                    _state.update { state ->
+                        state.copy(
+                            pairingRequests = state.pairingRequests.filterNot { it.endpointId == event.endpointId } +
+                                NearbyPeer(event.endpointId, event.name),
+                        )
+                    }
+                }
+                is NearbyEvent.PairingExpired -> {
+                    names.remove(event.endpointId)
+                    _state.update { state ->
+                        state.copy(pairingRequests = state.pairingRequests.filterNot { it.endpointId == event.endpointId })
+                    }
                 }
             }
             is NearbyEvent.Connected -> {

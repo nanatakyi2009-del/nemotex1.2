@@ -8,6 +8,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 
 /** Largest file the server accepts (25 MiB). */
@@ -28,9 +30,26 @@ fun readPickedFile(context: Context, uri: Uri): PickedFile? {
             }
     }
     val bytes = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val limited = input.readBytesLimited(MAX_ATTACHMENT_BYTES)
+            limited
+        }
     }.getOrNull() ?: return null
     return PickedFile(name ?: uri.lastPathSegment ?: "file", bytes)
+}
+
+private fun InputStream.readBytesLimited(limit: Long): ByteArray {
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var total = 0L
+    while (true) {
+        val count = read(buffer)
+        if (count == -1) break
+        total += count
+        if (total > limit) throw IOException("Selected file exceeds $limit bytes")
+        output.write(buffer, 0, count)
+    }
+    return output.toByteArray()
 }
 
 /** Records a voice note to a private cache file with MPEG-4 AAC. */

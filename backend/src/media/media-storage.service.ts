@@ -17,12 +17,14 @@ export class MediaStorageService {
   }
 
   async save(storageKey: string, data: Buffer): Promise<void> {
+    this.assertStorageKey(storageKey);
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     await writeFile(path.join(this.dir, storageKey), data, { mode: 0o600 });
   }
 
   async read(storageKey: string): Promise<Buffer | null> {
     try {
+      this.assertStorageKey(storageKey);
       return await readFile(path.join(this.dir, storageKey));
     } catch {
       return null;
@@ -30,6 +32,18 @@ export class MediaStorageService {
   }
 
   async remove(storageKey: string): Promise<void> {
+    this.assertStorageKey(storageKey);
     await rm(path.join(this.dir, storageKey), { force: true });
+  }
+
+  private assertStorageKey(storageKey: string): void {
+    if (
+      storageKey.length === 0 ||
+      storageKey.includes('/') ||
+      storageKey.includes('\\') ||
+      storageKey !== path.basename(storageKey)
+    ) {
+      throw new Error('Invalid media storage key');
+    }
   }
 }

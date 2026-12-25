@@ -52,6 +52,7 @@ fun CallScreen(
     val errorRes by viewModel.errorRes.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var asked by remember { mutableStateOf(false) }
+    var permissionDenied by remember { mutableStateOf(false) }
     val session = when (val current = state) {
         CallState.Idle -> null
         is CallState.Outgoing -> current.session
@@ -60,7 +61,15 @@ fun CallScreen(
     }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { asked = true }
+    ) { granted ->
+        asked = true
+        permissionDenied = !granted.values.all { it }
+        if (permissionDenied && state is CallState.Incoming) {
+            // Do not create capture or answer the call until the user grants
+            // every permission required for this call kind.
+            return@rememberLauncherForActivityResult
+        }
+    }
 
     // Ask for the microphone and camera before the WebRTC engine starts.
     LaunchedEffect(session?.kind) {
@@ -114,7 +123,20 @@ fun CallScreen(
                         )
                         NemoPrimaryButton(
                             text = stringResource(R.string.call_accept),
-                            onClick = viewModel::accept,
+                            onClick = {
+                                val needed = buildList {
+                                    add(Manifest.permission.RECORD_AUDIO)
+                                    if (current.session.kind == "VIDEO") add(Manifest.permission.CAMERA)
+                                }
+                                val missing = needed.filter {
+                                    ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                                }
+                                if (missing.isEmpty()) viewModel.accept(true)
+                                else {
+                                    permissionDenied = true
+                                    permissionLauncher.launch(missing.toTypedArray())
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -166,6 +188,26 @@ fun CallScreen(
                     text = stringResource(error),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (permissionDenied) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.error_call_permissions),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                NemoSecondaryButton(
+                    text = stringResource(R.string.action_try_again),
+                    onClick = {
+                        val needed = buildList {
+                            add(Manifest.permission.RECORD_AUDIO)
+                            val active = session
+                            if (active?.kind == "VIDEO") add(Manifest.permission.CAMERA)
+                        }
+                        permissionLauncher.launch(needed.toTypedArray())
+                    },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

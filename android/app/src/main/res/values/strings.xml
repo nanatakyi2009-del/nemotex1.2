@@ -68,6 +68,9 @@
     <string name="nearby_connected_title">Connected</string>
     <string name="nearby_found_title">Phones nearby</string>
     <string name="nearby_permissions">Nearby chat needs Bluetooth and location permissions. Allow them to continue.</string>
+    <string name="nearby_pairing_required">Pairing approval required</string>
+    <string name="nearby_approve">Approve</string>
+    <string name="nearby_reject">Reject</string>
     <string name="error_nearby_failed">Could not connect. Try again.</string>
     <string name="chat_call_voice">Call</string>
     <string name="chat_call_video">Video</string>

@@ -22,6 +22,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import kotlin.random.Random
 
 sealed interface ChatSocketEvent {
     /** The socket is open and ready. Sent again after every reconnect. */
@@ -157,6 +158,7 @@ class OkHttpChatSocket(
     private var socket: WebSocket? = null
     @Volatile
     private var stopped = true
+    private var reconnectAttempt = 0
 
     override fun start() {
         if (job?.isActive == true) return
@@ -166,6 +168,7 @@ class OkHttpChatSocket(
 
     override fun stop() {
         stopped = true
+        reconnectAttempt = 0
         socket?.close(1000, "bye")
         socket = null
         job?.cancel()
@@ -188,6 +191,7 @@ class OkHttpChatSocket(
                 request,
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
+                        reconnectAttempt = 0
                         _events.tryEmit(ChatSocketEvent.Connected)
                     }
 
@@ -212,11 +216,18 @@ class OkHttpChatSocket(
             socket = ws
             closed.await()
             socket = null
-            if (!stopped) delay(RECONNECT_DELAY_MS)
+            if (!stopped) {
+                val exponential = (INITIAL_RECONNECT_DELAY_MS * (1L shl reconnectAttempt.coerceAtMost(5)))
+                    .coerceAtMost(MAX_RECONNECT_DELAY_MS)
+                reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(6)
+                val jitter = Random.nextLong(0L, (exponential / 2).coerceAtLeast(1L))
+                delay(exponential + jitter)
+            }
         }
     }
 
     private companion object {
-        const val RECONNECT_DELAY_MS = 3_000L
+        const val INITIAL_RECONNECT_DELAY_MS = 1_000L
+        const val MAX_RECONNECT_DELAY_MS = 30_000L
     }
 }

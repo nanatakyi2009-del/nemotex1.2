@@ -334,6 +334,23 @@ class CallRepositoryTest {
     }
 
     @Test
+    fun deniedCallPermissionsDoNotCreateAnEngine() = runTest {
+        val repository = repository()
+
+        try {
+            repository.startCall("conv-1", "VIDEO", "Bob", permissionsGranted = false)
+            fail("Expected denied permissions to stop the call")
+        } catch (_: IllegalStateException) {
+            // Expected.
+        }
+
+        assertEquals(0, engineCreated)
+        assertEquals(CallState.Idle, repository.state.value)
+        assertEquals(R.string.error_call_permissions, repository.errorRes.value)
+        assertTrue(api.started.isEmpty())
+    }
+
+    @Test
     fun failedConnectionEndsTheCallAndReportsAnError() = runTest {
         val repository = repository()
         repository.startCall("conv-1", "AUDIO", "Bob")
