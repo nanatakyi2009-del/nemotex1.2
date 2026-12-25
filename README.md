@@ -12,7 +12,9 @@ playbooks:
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for what is done and what was not
 verified. See [docs/PHASE10_REVIEW.md](docs/PHASE10_REVIEW.md) for the
-security review and the release checklist.
+security review and the release checklist. See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the phone testing deployment
+guide (GitHub Actions APK, Render backend, Neon database).
 
 ## Requirements
 
@@ -62,6 +64,34 @@ cd android
 ./gradlew assembleDebug     # output: app/build/outputs/apk/debug/app-debug.apk
 ```
 
+The default API URL is `http://10.0.2.2:3000/v1/` for the Android emulator.
+For a real phone or a hosted backend, set `-PnemotexApiBaseUrl=https://host/v1/`
+or set the GitHub repository variable `NEMOTEX_API_BASE_URL`. The Android CI
+workflow passes that variable to Gradle and uploads the debug APK as the
+`nemotex-debug-apk` artifact. When the variable is not set, CI keeps using
+the emulator default.
+
+## Phone testing deployment
+
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for step-by-step phone
+instructions:
+
+- Set `NEMOTEX_API_BASE_URL` and run **Android CI** to build the APK.
+- Download the `nemotex-debug-apk` artifact from GitHub Actions.
+- Configure the NestJS backend on Render (root `backend`, build
+  `npm install --include=dev && npm run build`, start `npm start`, health
+  `/v1/health`).
+- Create Neon PostgreSQL, set the repository secret `NEON_DIRECT_URL`, and
+  apply migrations with `npm run prisma:migrate` or the manual
+  **Apply Neon migrations (manual only)** workflow.
+- Uploaded media is stored on the Render Free local disk, which is
+  temporary. Files can disappear after a restart or sleep. Cloudflare R2 is
+  the suggested free option for later; it needs new credentials and a code
+  change.
+
+Optional features (email, SMS, push, calls, server AI, moderation) stay off
+until their credentials or settings are configured on Render.
+
 ## Status
 
 Phases 0–11 are implemented in code on the backend, Android and web client,
@@ -69,4 +99,6 @@ with tests where listed in the roadmap. No Android device or emulator was
 available in this environment, and no live provider keys (push, email, SMS,
 TURN, BytePlus) or browser run were available, so device flows, live provider
 delivery and the web UI in a browser are not verified. No store release or
-signed build was made.
+signed build was made. Phone testing on Render and Neon is documented in
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); media storage on the Render Free
+disk is temporary.
