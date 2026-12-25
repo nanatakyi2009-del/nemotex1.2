@@ -17,6 +17,11 @@
 - Guarded local media storage keys against path traversal.
 - Changed backend CI to deploy committed Prisma migrations and added manual
   workflow dispatch.
+- Added typed messaging fallback routes and delivery states.
+- Added a policy-safe `FallbackCoordinator` with internet-first, trusted-Nearby
+  and approval-gated SMS decisions.
+- Added persisted fallback attempts and per-conversation fallback policies with
+  Room migration 5 to 6.
 
 ## B. What was improved
 
@@ -36,6 +41,8 @@
 | Backend Jest suite | Yes | Yes | 17 suites, 63 tests; run under non-root with PostgreSQL |
 | Android unit tests | Yes | Yes | Passed in GitHub Actions run 51826255430 |
 | Android debug APK | Yes | Yes | `app-debug.apk` built and uploaded |
+| Fallback foundation unit tests | Yes | Yes | Passed in GitHub Actions run 51829337473 |
+| Fallback foundation APK build | Yes | Yes | Artifact uploaded in run 51829337473 |
 | Android instrumentation | No | No | No emulator/device available |
 | Nearby two-device pairing | No | No | Physical devices not available |
 | Voice/video real-device calls | No | No | Physical devices and TURN provider unavailable |
@@ -45,6 +52,8 @@
 
 - Application-level Nearby identity verification and encryption must be
   completed before Nearby Chat is presented as cryptographically protected.
+- The fallback coordinator is not yet integrated into `ChatRepository`.
+- Ordinary-chat SMS sending and charge-consent UI are not implemented.
 - True end-to-end message encryption is not implemented.
 - Production media storage is not durable across ephemeral deployments.
 - Incoming and outgoing calls need real foreground/background lifecycle testing.
