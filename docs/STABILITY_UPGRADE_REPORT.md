@@ -34,8 +34,8 @@
 |---|---:|---:|---|
 | Backend TypeScript build | Yes | Yes | `npm run build` passed |
 | Backend Jest suite | Yes | Yes | 17 suites, 63 tests; run under non-root with PostgreSQL |
-| Android unit tests | No | Attempted, not completed | AGP 8.13.2 dependency resolution was blocked |
-| Android debug APK | No | Attempted, not completed | Same dependency-resolution blocker |
+| Android unit tests | Yes | Yes | Passed in GitHub Actions run 51826255430 |
+| Android debug APK | Yes | Yes | `app-debug.apk` built and uploaded |
 | Android instrumentation | No | No | No emulator/device available |
 | Nearby two-device pairing | No | No | Physical devices not available |
 | Voice/video real-device calls | No | No | Physical devices and TURN provider unavailable |
@@ -53,12 +53,13 @@
 
 ## E. APK information
 
-- Filename: not produced
-- Build date: not produced
-- Build variant: `debug` requested
+- Filename: `app-debug.apk`
+- Build date: 2026-12-25
+- Build variant: `debug`
 - Version: `0.1.0` / `1`
-- File size: unavailable
-- GitHub Actions artifact link: none yet
+- File size: 60,980,700 bytes (60.98 MB)
+- GitHub Actions run: https://github.com/nanatakyi2009-del/nemotex1.2/actions/runs/51826255430
+- GitHub Actions artifact: https://github.com/nanatakyi2009-del/nemotex1.2/actions/runs/51826255430/artifacts
 
 ## F. Physical-device testing checklist
 

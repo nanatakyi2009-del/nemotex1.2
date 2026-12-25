@@ -3,7 +3,7 @@
 ## Completed
 
 - Stability audit recorded in `docs/STABILITY_AUDIT.md`.
-- Android API configuration supports emulator, RFC1918 LAN and HTTPS HTTPS
+- Android API configuration supports emulator, RFC1918 LAN and HTTPS
   production endpoints with a production-HTTP guard.
 - WebSocket reconnect uses capped exponential backoff with randomized jitter.
 - Call capture is guarded by repository permission state for outgoing and
@@ -33,8 +33,9 @@
   volume or object-storage implementation.
 - Production push, email, SMS and TURN/ICE providers require credentials and
   real-service testing.
-- Android APK generation could not complete in this environment because the
-  Gradle plugin dependencies could not be resolved from the configured network.
+- Android APK generation: passed in GitHub Actions on the upgrade branch.
+  The local environment initially could not resolve AGP dependencies; CI
+  resolved them successfully.
 
 ## Deployment requirements
 
@@ -50,15 +51,14 @@
 - Backend build: passed.
 - Backend test suite: 17 suites and 63 tests passed with an embedded PostgreSQL
   instance running as a non-root user.
-- Android baseline/build: not passed; AGP plugin resolution was blocked by
-  unavailable network dependencies.
+- Android unit tests: passed in the GitHub Actions `Android CI` rerun.
+- Android debug APK build: passed and uploaded as `nemotex-debug-apk`.
 - Real-device, emulator, instrumentation and live-provider tests: not run.
 
 ## Release blockers
 
-1. Resolve Android dependency network access and produce/verify the APK.
-2. Decide and implement production media storage.
-3. Complete real-device Nearby pairing and call testing.
-4. Decide whether to implement true E2E encryption or explicitly ship
+1. Decide and implement production media storage.
+2. Complete real-device Nearby pairing and call testing.
+3. Decide whether to implement true E2E encryption or explicitly ship
    server-readable privacy semantics.
-5. Configure and verify required external providers.
+4. Configure and verify required external providers.
