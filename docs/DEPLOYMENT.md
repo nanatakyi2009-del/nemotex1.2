@@ -50,13 +50,36 @@ Check that line if the app cannot reach the server.
 
 ## 3. Configure the backend on Render
 
-Use the existing Render Web Service for the backend. Do not create a second
-one unless you need it.
+### The existing service belongs to an older repository
 
-Settings:
+The existing Render service points to `nanatakyi2009-del/NEMOTEX`. This
+repository is `nanatakyi2009-del/nemotex1.2`. The existing service is not
+automatically suitable for this project. Code changes on this branch do not
+deploy to it, and its database and URL are not for this app. Do not change the
+existing service.
+
+### Create a separate free service for nemotex1.2
+
+1. Open the Render dashboard and choose **New → Web Service**.
+2. Connect the repository `nanatakyi2009-del/nemotex1.2`.
+3. Pick a branch. Use `buff/deployment-readiness-phone-apk` for testing now,
+   or `main` after the work is approved and merged.
+4. Give the service a different name, for example `nemotex-112-api`.
+5. Set the options below and choose the **Free** instance type.
+6. Create the service. The old service stays as it is.
+
+The free plan is shared by all services in the workspace. A second free
+service also sleeps after 15 minutes without traffic. It can use the shared
+750 instance hours and 5 GB outbound traffic per month. If the workspace
+reaches the outbound limit, Render can suspend all free services in it until
+the next month or until a payment method is added.
+
+Settings for the new service:
 
 | Setting | Value |
 |---|---|
+| Repository | `nanatakyi2009-del/nemotex1.2` |
+| Branch | `buff/deployment-readiness-phone-apk` for testing, or `main` after merge |
 | Root Directory | `backend` |
 | Runtime | Node |
 | Build Command | `npm install --include=dev && npm run build` |
@@ -68,7 +91,7 @@ The build command installs TypeScript and the Prisma CLI even when
 `NODE_ENV=production` is set. Without `--include=dev`, the TypeScript build can
 fail on a production setting.
 
-Environment variables in **Render → your service → Environment**:
+Environment variables in **Render → the new service → Environment**:
 
 | Name | Value |
 |---|---|
@@ -107,17 +130,40 @@ database.
    resumes in a short time when a request arrives.
 4. Apply the committed migrations with the direct connection. Pick one way:
 
-   **From a phone with GitHub Actions:**
+   **From a phone with GitHub Actions (after activation):**
 
-   - Go to **Settings → Secrets and variables → Actions → Secrets** and add a
-     repository secret named `NEON_DIRECT_URL` with the direct string.
-   - Open **Actions → Apply Neon migrations (manual only) → Run workflow**.
-   - Type `MIGRATE` in the confirm box and run it.
+   GitHub only shows the **Run workflow** button when the workflow file
+   exists on the default branch (`main`). The file
+   `.github/workflows/migrate-neon.yml` is on the feature branch now, so the
+   button is not available yet. Activation needs a change to `main`, so it
+   needs owner approval first. Do not merge the feature branch to do this.
 
-   This workflow never runs on a push or pull request. It only runs when a
-   person starts it and types `MIGRATE`. It prints no connection string.
+   After approval, the safe activation steps are:
 
-   **From a computer:**
+   1. Add only `.github/workflows/migrate-neon.yml` to `main`, for example
+      with a small pull request that touches only that file.
+   2. Open **Settings → Secrets and variables → Actions**.
+   3. Add a repository secret named `NEON_DIRECT_URL` with the direct string.
+   4. Add a repository variable named `NEMOTEX_NEON_HOST` with only the host
+      name from that direct string, for example
+      `ep-small-name-123456.us-east-2.aws.neon.tech`. This is not a secret.
+   5. Open **Actions → Apply Neon migrations (manual only) → Run workflow**.
+   6. Choose the `main` branch, type `MIGRATE`, and tap **Run workflow**.
+
+   The workflow has these guards:
+
+   - It only runs when the branch is `main` and the confirm word is exactly
+     `MIGRATE`.
+   - It fails if the secret is missing, is not a PostgreSQL URL, points to a
+     `-pooler` host, is not a `.neon.tech` host, or its host does not match
+     `NEMOTEX_NEON_HOST`.
+   - It never prints the connection string.
+   - One migration run can wait for another; parallel runs do not start.
+
+   You can add an approval rule to the workflow later with a GitHub
+   environment, but the checks above already work without it.
+
+   **From a computer (works now, no activation needed):**
 
    ```bash
    cd backend
@@ -130,7 +176,16 @@ database.
    `prisma db push` against Neon. Do not put the connection string in
    `backend/.env` if that file could be committed.
 
-The Render service only needs the pooled `DATABASE_URL`. It does not need
+   Before running the script, you can test the target check without a
+   database connection:
+
+   ```bash
+   cd backend
+   DIRECT_URL="<neon-direct-url>" NEMOTEX_NEON_HOST="<neon-direct-host>" \
+     node scripts/check-neon-target.mjs
+   ```
+
+The new Render service only needs the pooled `DATABASE_URL`. It does not need
 `DIRECT_URL` at runtime.
 
 ## 5. Media storage on the free service
@@ -202,16 +257,17 @@ development; the phone build should use `https://`, so traffic is encrypted.
 |---|---|
 | App says it cannot reach the server | Is `NEMOTEX_API_BASE_URL` set to `https://.../v1`? Is the Render service awake? Does `/v1/health` open in the phone browser? |
 | App still uses `10.0.2.2` | The variable was empty or the workflow ran on an old branch without the workflow change. Re-run **Android CI** on the new branch. |
-| Render build fails | Root Directory must be `backend`. Use `npm install --include=dev && npm run build`. |
+| Render build fails | Check that the service uses repository `nanatakyi2009-del/nemotex1.2`, not the older `NEMOTEX` repository. Root Directory must be `backend`. Use `npm install --include=dev && npm run build`. |
 | Login fails with 500 after deploy | Check `JWT_ACCESS_SECRET` is set and `DATABASE_URL` is the Neon pooled URL with `sslmode=require`. Check Render logs. |
 | Database error about connections | Use the pooled Neon URL on Render, not the direct URL. |
-| Migrations fail | Use the direct Neon URL (`NEON_DIRECT_URL` or `DIRECT_URL`) and check that `DATABASE_URL` in the migration step is not the pooler. |
+| No Run workflow button for Neon migrations | The workflow file must be on `main`. Ask the owner to approve activation, then follow the steps in section 4. |
+| Migrations fail | Use the direct Neon URL (`NEON_DIRECT_URL` or `DIRECT_URL`) and check that `DATABASE_URL` in the migration step is not the pooler. For the GitHub workflow, also check that `NEMOTEX_NEON_HOST` matches the direct host. |
 | Old media does not download | The Render Free disk is temporary. Uploaded media is lost after a restart or sleep. |
 
 ## 9. What this branch does not do
 
-- It does not deploy to Render.
+- It does not deploy to Render or change the existing `NEMOTEX` service.
+- It does not add the migration workflow to `main`. That needs owner approval.
 - It does not apply migrations to the Neon production database.
-- It does not change the existing Render service.
 - It does not merge into `main`.
 - It does not add object storage or live provider credentials.

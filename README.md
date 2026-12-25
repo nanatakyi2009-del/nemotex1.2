@@ -78,12 +78,16 @@ instructions:
 
 - Set `NEMOTEX_API_BASE_URL` and run **Android CI** to build the APK.
 - Download the `nemotex-debug-apk` artifact from GitHub Actions.
-- Configure the NestJS backend on Render (root `backend`, build
+- The existing Render service points to the older `NEMOTEX` repository. Do
+  not change it. Create a separate free Render service for
+  `nanatakyi2009-del/nemotex1.2` (root `backend`, build
   `npm install --include=dev && npm run build`, start `npm start`, health
   `/v1/health`).
-- Create Neon PostgreSQL, set the repository secret `NEON_DIRECT_URL`, and
-  apply migrations with `npm run prisma:migrate` or the manual
-  **Apply Neon migrations (manual only)** workflow.
+- Create Neon PostgreSQL, set the repository secret `NEON_DIRECT_URL` and the
+  variable `NEMOTEX_NEON_HOST`, and apply migrations with
+  `npm run prisma:migrate` from a computer now. The manual **Apply Neon
+  migrations (manual only)** workflow needs `main` to contain its file before
+  GitHub shows the Run workflow button. That activation needs owner approval.
 - Uploaded media is stored on the Render Free local disk, which is
   temporary. Files can disappear after a restart or sleep. Cloudflare R2 is
   the suggested free option for later; it needs new credentials and a code
