@@ -150,26 +150,26 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE conversations ADD COLUMN peerAvatar TEXT")
     }
+}
 
-    val MIGRATION_5_6 = object : Migration(5, 6) {
-        override fun migrate(db: SupportSQLiteDatabase) {
-            db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `fallback_attempts` (" +
-                    "`id` TEXT NOT NULL, `messageId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, " +
-                    "`route` TEXT NOT NULL, `state` TEXT NOT NULL, `providerMessageId` TEXT, " +
-                    "`idempotencyKey` TEXT NOT NULL, `consentRecorded` INTEGER NOT NULL DEFAULT 0, " +
-                    "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
-            )
-            db.execSQL("CREATE INDEX IF NOT EXISTS `index_fallback_attempts_messageId` ON `fallback_attempts` (`messageId`)")
-            db.execSQL("CREATE INDEX IF NOT EXISTS `index_fallback_attempts_conversationId` ON `fallback_attempts` (`conversationId`)")
-            db.execSQL("CREATE INDEX IF NOT EXISTS `index_fallback_attempts_createdAt` ON `fallback_attempts` (`createdAt`)")
-            db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `fallback_policies` (" +
-                    "`conversationId` TEXT NOT NULL, `internetEnabled` INTEGER NOT NULL DEFAULT 1, " +
-                    "`nearbyEnabled` INTEGER NOT NULL DEFAULT 0, `smsEnabled` INTEGER NOT NULL DEFAULT 0, " +
-                    "`requireSmsApproval` INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(`conversationId`))",
-            )
-        }
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `fallback_attempts` (" +
+                "`id` TEXT NOT NULL, `messageId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, " +
+                "`route` TEXT NOT NULL, `state` TEXT NOT NULL, `providerMessageId` TEXT, " +
+                "`idempotencyKey` TEXT NOT NULL, `consentRecorded` INTEGER NOT NULL DEFAULT 0, " +
+                "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_fallback_attempts_messageId` ON `fallback_attempts` (`messageId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_fallback_attempts_conversationId` ON `fallback_attempts` (`conversationId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_fallback_attempts_createdAt` ON `fallback_attempts` (`createdAt`)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `fallback_policies` (" +
+                "`conversationId` TEXT NOT NULL, `internetEnabled` INTEGER NOT NULL DEFAULT 1, " +
+                "`nearbyEnabled` INTEGER NOT NULL DEFAULT 0, `smsEnabled` INTEGER NOT NULL DEFAULT 0, " +
+                "`requireSmsApproval` INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(`conversationId`))",
+        )
     }
 }
 
