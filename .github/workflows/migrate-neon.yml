@@ -1,0 +1,49 @@
+name: Apply Neon migrations (manual only)
+
+# Safe activation:
+# - GitHub only shows the Run workflow button when this workflow file exists on
+#   the default branch (main). Adding it to main needs owner approval.
+# - Repository secret NEON_DIRECT_URL: Neon direct connection string (no "-pooler").
+# - Repository variable NEMOTEX_NEON_HOST: exact host name from that direct string.
+# Never put a connection string in a file.
+#
+# This workflow never runs on push or pull request. It only runs from main
+# after a person starts it and types MIGRATE.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type MIGRATE to apply committed Prisma migrations to the Neon database'
+        required: true
+        default: ''
+
+concurrency:
+  group: neon-migrations
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    # Only the workflow on main can run, and only with the exact confirm word.
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm == 'MIGRATE' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # Migrations must use the direct (non-pooled) Neon connection.
+      DIRECT_URL: ${{ secrets.NEON_DIRECT_URL }}
+      DATABASE_URL: ${{ secrets.NEON_DIRECT_URL }}
+      EXPECTED_NEON_HOST: ${{ vars.NEMOTEX_NEON_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Check the target database is the expected Neon database
+        run: node scripts/check-neon-target.mjs
+      - run: npm ci
+      - name: Apply committed migrations
+        run: npm run prisma:migrate
