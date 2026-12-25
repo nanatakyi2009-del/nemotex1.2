@@ -125,7 +125,13 @@ class MigrationTest {
     /** Opening the database runs the migrations and Room checks the schema. */
     private fun openMigrated(): NemotexDatabase =
         Room.databaseBuilder(context.applicationContext, NemotexDatabase::class.java, dbName)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(
+                MIGRATION_1_2,
+                MIGRATION_2_3,
+                MIGRATION_3_4,
+                MIGRATION_4_5,
+                MIGRATION_5_6,
+            )
             .allowMainThreadQueries()
             .build()
             .also { database = it }
@@ -159,7 +165,7 @@ class MigrationTest {
         assertNull(message.editedAt)
         assertNull(message.deletedAt)
 
-        assertEquals(5, db.openHelper.readableDatabase.version)
+        assertEquals(6, db.openHelper.readableDatabase.version)
     }
 
     @Test
@@ -180,7 +186,7 @@ class MigrationTest {
         assertNull(message.editedAt)
         assertNull(conversation.peerAvatar)
 
-        assertEquals(5, db.openHelper.readableDatabase.version)
+        assertEquals(6, db.openHelper.readableDatabase.version)
     }
 
     @Test

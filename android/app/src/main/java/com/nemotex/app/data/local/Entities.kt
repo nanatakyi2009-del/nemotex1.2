@@ -60,3 +60,33 @@ data class MessageEntity(
     val deletedAt: Long? = null,
     val attachmentDurationMs: Long? = null,
 )
+
+@Entity(
+    tableName = "fallback_attempts",
+    indices = [
+        Index(value = ["messageId"]),
+        Index(value = ["conversationId"]),
+        Index(value = ["createdAt"]),
+    ],
+)
+data class FallbackAttemptEntity(
+    @PrimaryKey val id: String,
+    val messageId: String,
+    val conversationId: String,
+    val route: String,
+    val state: String,
+    val providerMessageId: String? = null,
+    val idempotencyKey: String,
+    val consentRecorded: Boolean = false,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Entity(tableName = "fallback_policies")
+data class FallbackPolicyEntity(
+    @PrimaryKey val conversationId: String,
+    val internetEnabled: Boolean = true,
+    val nearbyEnabled: Boolean = false,
+    val smsEnabled: Boolean = false,
+    val requireSmsApproval: Boolean = true,
+)
