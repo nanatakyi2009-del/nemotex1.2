@@ -179,7 +179,7 @@ class OkHttpChatSocket(
         while (!stopped && currentCoroutineContext().isActive) {
             val token = tokens.freshToken()
             if (token == null) {
-                delay(RECONNECT_DELAY_MS)
+                delay(nextReconnectDelay())
                 continue
             }
             val closed = CompletableDeferred<Unit>()
@@ -217,13 +217,17 @@ class OkHttpChatSocket(
             closed.await()
             socket = null
             if (!stopped) {
-                val exponential = (INITIAL_RECONNECT_DELAY_MS * (1L shl reconnectAttempt.coerceAtMost(5)))
-                    .coerceAtMost(MAX_RECONNECT_DELAY_MS)
-                reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(6)
-                val jitter = Random.nextLong(0L, (exponential / 2).coerceAtLeast(1L))
-                delay(exponential + jitter)
+                delay(nextReconnectDelay())
             }
         }
+    }
+
+    private suspend fun nextReconnectDelay(): Long {
+        val exponential = (INITIAL_RECONNECT_DELAY_MS * (1L shl reconnectAttempt.coerceAtMost(5)))
+            .coerceAtMost(MAX_RECONNECT_DELAY_MS)
+        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(6)
+        val jitter = Random.nextLong(0L, (exponential / 2).coerceAtLeast(1L))
+        return exponential + jitter
     }
 
     private companion object {

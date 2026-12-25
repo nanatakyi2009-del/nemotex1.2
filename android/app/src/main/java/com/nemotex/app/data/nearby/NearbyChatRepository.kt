@@ -129,20 +129,20 @@ class NearbyChatRepository(
                 _state.update { state ->
                     state.copy(peers = state.peers.filterNot { it.endpointId == event.endpointId })
                 }
-                is NearbyEvent.PairingRequested -> {
-                    names[event.endpointId] = event.name
-                    _state.update { state ->
-                        state.copy(
-                            pairingRequests = state.pairingRequests.filterNot { it.endpointId == event.endpointId } +
-                                NearbyPeer(event.endpointId, event.name),
-                        )
-                    }
+            }
+            is NearbyEvent.PairingRequested -> {
+                names[event.endpointId] = event.name
+                _state.update { state ->
+                    state.copy(
+                        pairingRequests = state.pairingRequests.filterNot { it.endpointId == event.endpointId } +
+                            NearbyPeer(event.endpointId, event.name),
+                    )
                 }
-                is NearbyEvent.PairingExpired -> {
-                    names.remove(event.endpointId)
-                    _state.update { state ->
-                        state.copy(pairingRequests = state.pairingRequests.filterNot { it.endpointId == event.endpointId })
-                    }
+            }
+            is NearbyEvent.PairingExpired -> {
+                names.remove(event.endpointId)
+                _state.update { state ->
+                    state.copy(pairingRequests = state.pairingRequests.filterNot { it.endpointId == event.endpointId })
                 }
             }
             is NearbyEvent.Connected -> {
