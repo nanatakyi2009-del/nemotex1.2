@@ -40,7 +40,19 @@ jobs:
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --console=plain
       - name: Build debug APK
-        run: ./gradlew assembleDebug --console=plain
+        env:
+          # Optional repository variable. When empty, Gradle keeps the emulator
+          # default (http://10.0.2.2:3000/v1/) so pull requests and normal CI
+          # builds still work without any configuration.
+          NEMOTEX_API_BASE_URL: ${{ vars.NEMOTEX_API_BASE_URL }}
+        run: |
+          if [ -n "$NEMOTEX_API_BASE_URL" ]; then
+            echo "Building APK with API base URL: $NEMOTEX_API_BASE_URL"
+            ./gradlew assembleDebug --console=plain "-PnemotexApiBaseUrl=$NEMOTEX_API_BASE_URL"
+          else
+            echo "NEMOTEX_API_BASE_URL is not set; using the emulator default API URL."
+            ./gradlew assembleDebug --console=plain
+          fi
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:

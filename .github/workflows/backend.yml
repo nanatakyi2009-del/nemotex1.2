@@ -1,6 +1,7 @@
 name: Backend CI
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - 'backend/**'
@@ -42,8 +43,10 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
       - run: npx prisma generate
+      - run: npx prisma validate
       - run: npm run build
-      - run: npx prisma db push --skip-generate
-        env:
-          DATABASE_URL: ${{ env.DATABASE_URL }}
+      # This database is the local CI service container only. It can never
+      # reach production. Applying the committed migrations checks that every
+      # migration folder applies cleanly to PostgreSQL 16.
+      - run: npx prisma migrate deploy
       - run: npm test

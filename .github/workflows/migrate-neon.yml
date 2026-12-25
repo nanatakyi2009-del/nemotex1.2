@@ -1,0 +1,42 @@
+name: Apply Neon migrations (manual only)
+
+# This workflow is the safe way to apply committed Prisma migrations to the
+# production Neon database from a phone. It never runs on push or pull request.
+# It needs the repository secret NEON_DIRECT_URL (Neon direct connection
+# string, without "-pooler"). Never put a connection string in a file.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type MIGRATE to apply committed Prisma migrations to the Neon database'
+        required: true
+        default: ''
+
+jobs:
+  migrate:
+    if: ${{ inputs.confirm == 'MIGRATE' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # Migrations must use the direct (non-pooled) Neon connection.
+      DIRECT_URL: ${{ secrets.NEON_DIRECT_URL }}
+      DATABASE_URL: ${{ secrets.NEON_DIRECT_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Check the NEON_DIRECT_URL secret is set
+        run: |
+          if [ -z "$DIRECT_URL" ]; then
+            echo "The NEON_DIRECT_URL repository secret is not set."
+            exit 1
+          fi
+      - run: npm ci
+      - name: Apply committed migrations
+        run: npm run prisma:migrate

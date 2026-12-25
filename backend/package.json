@@ -4,13 +4,16 @@
   "private": true,
   "description": "NEMOTEX backend API (NestJS + PostgreSQL + Prisma)",
   "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
     "pretest": "prisma generate",
     "test": "jest --runInBand",
     "prisma:generate": "prisma generate",
-    "prisma:migrate": "prisma migrate deploy",
+    "prisma:migrate": "node scripts/migrate.mjs",
     "prisma:push": "prisma db push",
     "postinstall": "prisma generate"
   },

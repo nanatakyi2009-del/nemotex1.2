@@ -19,8 +19,25 @@ android {
 
         // Local API from the Android emulator. Override with
         // -PnemotexApiBaseUrl=https://your-host/v1/ for a device or a real server.
-        val apiBaseUrl = (project.findProperty("nemotexApiBaseUrl") as String?)
-            ?: "http://10.0.2.2:3000/v1/"
+        // The CI workflow passes the NEMOTEX_API_BASE_URL repository variable here.
+        val configuredApiBaseUrl = (project.findProperty("nemotexApiBaseUrl") as String?)
+            ?.trim()
+            ?.trim('"')
+            ?.takeIf { it.isNotEmpty() }
+        val apiBaseUrl = if (configuredApiBaseUrl == null) {
+            "http://10.0.2.2:3000/v1/"
+        } else {
+            require(
+                configuredApiBaseUrl.startsWith("https://") ||
+                    configuredApiBaseUrl.startsWith("http://"),
+            ) {
+                "nemotexApiBaseUrl must start with https:// or http://"
+            }
+            require(!configuredApiBaseUrl.contains('"') && !configuredApiBaseUrl.contains('\\')) {
+                "nemotexApiBaseUrl must not contain quotes or backslashes"
+            }
+            if (configuredApiBaseUrl.endsWith("/")) configuredApiBaseUrl else "$configuredApiBaseUrl/"
+        }
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
 
         // Optional Firebase Cloud Messaging values. When all are empty, push

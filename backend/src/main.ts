@@ -7,6 +7,9 @@ import { configureWebClient } from './web-client';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Render and other hosts put the API behind one TLS proxy. Trust that one
+  // hop so rate limits and logs use the real client IP, not the proxy IP.
+  app.set('trust proxy', 1);
   app.setGlobalPrefix('v1');
   app.useGlobalPipes(
     new ValidationPipe({
