@@ -433,7 +433,7 @@ private fun WallpaperLibraryDialog(
                     Text("No imported wallpapers")
                 }
                 state.wallpapers.forEach { wallpaper ->
-                    val thumbnail = remember(wallpaper.fileName) {
+                    val thumbnail = remember<android.graphics.Bitmap?>(wallpaper.fileName) {
                         themeController.loadWallpaperThumbnail(wallpaper.fileName, 96)
                     }
                     Row(
@@ -481,7 +481,7 @@ private fun PresetCard(state: ThemeUiState, viewModel: ThemeViewModel) {
                         Text(preset.name, modifier = Modifier.weight(1f))
                         OutlinedButton(onClick = { viewModel.applyPreset(preset.id) }) { Text("Apply") }
                         OutlinedButton(onClick = { viewModel.updatePreset(preset.id) }) { Text("Update") }
-                        OutlinedButton(onClick = { viewModel.renamePreset(preset.id) }) { Text("Rename") }
+                        OutlinedButton(onClick = { viewModel.showRenameDialog(preset.id) }) { Text("Rename") }
                         OutlinedButton(onClick = { viewModel.deletePreset(preset.id) }) { Text("Delete") }
                     }
                 }
