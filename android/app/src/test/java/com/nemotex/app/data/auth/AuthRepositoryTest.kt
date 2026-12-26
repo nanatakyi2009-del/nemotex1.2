@@ -19,6 +19,8 @@ import com.nemotex.app.data.remote.RegisterRequest
 import com.nemotex.app.data.remote.StoredSession
 import com.nemotex.app.data.remote.TokenPairDto
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -41,6 +43,7 @@ private class FakeAuthApi : AuthApi {
     var registerResult: AuthResultDto = sampleAuthResult()
     var loginResult: AuthResultDto = sampleAuthResult()
     var loginError: Exception? = null
+    var registerError: Exception? = null
     var logoutError: Exception? = null
     var refreshCalls = 0
     var logoutCalls = 0
@@ -52,6 +55,7 @@ private class FakeAuthApi : AuthApi {
 
     override suspend fun register(request: RegisterRequest): AuthResultDto {
         lastRegisterRequest = request
+        registerError?.let { throw it }
         return registerResult
     }
 
@@ -230,6 +234,54 @@ class AuthRepositoryTest {
         val state = repository.state.value
         assertTrue(state is AuthState.SignedIn)
         assertEquals("Ada", (state as AuthState.SignedIn).user.profile.displayName)
+    }
+
+    @Test
+    fun registerSendsDevicePlatformThatMatchesBackendValidation() = runTest {
+        repository.register(
+            email = "ada@example.com",
+            username = "ada_lovelace",
+            password = "correct-horse-9",
+            displayName = "Ada",
+        )
+
+        // The client serializer skips default values, so platform must not be omitted.
+        val json = Json { encodeDefaults = false }
+        val body = json.encodeToString(
+            RegisterRequest.serializer(),
+            api.lastRegisterRequest!!,
+        )
+        val decoded = Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
+        val device = decoded["device"] as kotlinx.serialization.json.JsonObject
+        assertEquals("ANDROID", (device["platform"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals("Test Device", (device["name"] as kotlinx.serialization.json.JsonPrimitive).content)
+    }
+
+    @Test
+    fun duplicateRegistrationErrorsReachTheCaller() = runTest {
+        api.registerError = ApiException(409, "That email is already in use")
+        try {
+            repository.register("ada@example.com", "ada_lovelace", "correct-horse-9", "Ada")
+            fail("Expected ApiException")
+        } catch (error: ApiException) {
+            assertEquals(409, error.statusCode)
+            assertEquals("That email is already in use", error.message)
+        }
+        assertNull(store.session)
+        assertEquals(AuthState.Loading, repository.state.value)
+    }
+
+    @Test
+    fun registrationNetworkFailureLeavesSessionSignedOut() = runTest {
+        api.registerError = IOException("Failed to connect")
+        try {
+            repository.register("ada@example.com", "ada_lovelace", "correct-horse-9", "Ada")
+            fail("Expected IOException")
+        } catch (error: IOException) {
+            assertEquals("Failed to connect", error.message)
+        }
+        assertNull(store.session)
+        assertEquals(AuthState.Loading, repository.state.value)
     }
 
     @Test

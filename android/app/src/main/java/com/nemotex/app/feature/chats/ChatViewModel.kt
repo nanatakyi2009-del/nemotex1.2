@@ -309,7 +309,7 @@ class ChatViewModel(
         if (current.isGroup) return false
         val calls = callRepository ?: return false
         return try {
-            calls.startCall(conversationId, kind, current.title.ifBlank { "Chat" })
+            calls.startCall(conversationId, kind, current.title.ifBlank { "Chat" }, true)
             true
         } catch (error: ApiException) {
             _uiState.update {

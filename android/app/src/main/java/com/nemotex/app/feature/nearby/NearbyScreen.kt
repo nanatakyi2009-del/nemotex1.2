@@ -52,6 +52,10 @@ class NearbyViewModel(private val repository: NearbyChatRepository) : ViewModel(
 
     fun connect(endpointId: String) = repository.connect(endpointId)
 
+    fun approvePairing(endpointId: String) = repository.approvePairing(endpointId)
+
+    fun rejectPairing(endpointId: String) = repository.rejectPairing(endpointId)
+
     fun consumeOpened() = repository.consumeOpenedConversation()
 
     companion object {
@@ -153,6 +157,33 @@ fun NearbyScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (state.pairingRequests.isNotEmpty()) {
+                        item { SectionTitle(stringResource(R.string.nearby_pairing_required)) }
+                        items(state.pairingRequests, key = { "request-${it.endpointId}" }) { peer ->
+                            NemoCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = peer.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    NemoSecondaryButton(
+                                        text = stringResource(R.string.nearby_reject),
+                                        onClick = { viewModel.rejectPairing(peer.endpointId) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    NemoPrimaryButton(
+                                        text = stringResource(R.string.nearby_approve),
+                                        onClick = { viewModel.approvePairing(peer.endpointId) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (state.connected.isNotEmpty()) {
                         item { SectionTitle(stringResource(R.string.nearby_connected_title)) }
                         items(state.connected, key = { "connected-${it.endpointId}" }) { peer ->

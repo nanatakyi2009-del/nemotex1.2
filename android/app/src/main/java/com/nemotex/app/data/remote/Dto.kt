@@ -3,9 +3,10 @@ package com.nemotex.app.data.remote
 import kotlinx.serialization.Serializable
 
 @Serializable
+/** No default on platform: encodeDefaults=false would omit it from the JSON. */
 data class DeviceDto(
     val name: String,
-    val platform: String = "ANDROID",
+    val platform: String,
 )
 
 @Serializable

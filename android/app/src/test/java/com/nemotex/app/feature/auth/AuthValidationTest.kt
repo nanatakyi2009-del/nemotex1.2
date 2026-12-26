@@ -1,5 +1,7 @@
 package com.nemotex.app.feature.auth
 
+import com.nemotex.app.R
+import com.nemotex.app.data.remote.ApiException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -61,5 +63,31 @@ class AuthValidationTest {
         assertNull(AuthValidation.identifier("ada_lovelace"))
         assertEquals(FieldError.IDENTIFIER_TOO_SHORT, AuthValidation.identifier("ab"))
         assertEquals(FieldError.IDENTIFIER_TOO_LONG, AuthValidation.identifier("a".repeat(255)))
+    }
+
+    @Test
+    fun knownRegistrationErrorsShowSpecificMessages() {
+        assertEquals(
+            R.string.error_email_in_use,
+            authErrorRes(ApiException(409, "That email is already in use")),
+        )
+        assertEquals(
+            R.string.error_username_in_use,
+            authErrorRes(ApiException(409, "That username is already taken")),
+        )
+        assertEquals(
+            R.string.error_phone_in_use,
+            authErrorRes(ApiException(409, "That phone number is already in use")),
+        )
+        assertEquals(
+            R.string.error_already_registered,
+            authErrorRes(ApiException(409, "Email, username or phone is already registered")),
+        )
+        assertEquals(R.string.error_invalid_details, authErrorRes(ApiException(400, "Bad Request")))
+        assertEquals(R.string.error_invalid_credentials, authErrorRes(ApiException(401, "Unauthorized")))
+        assertEquals(R.string.error_too_many_attempts, authErrorRes(ApiException(429, "Too many")))
+        assertEquals(R.string.error_server, authErrorRes(ApiException(500, "Server error")))
+        assertEquals(R.string.error_server, authErrorRes(ApiException(503, "Unavailable")))
+        assertEquals(R.string.error_generic, authErrorRes(ApiException(418, "Unknown")))
     }
 }

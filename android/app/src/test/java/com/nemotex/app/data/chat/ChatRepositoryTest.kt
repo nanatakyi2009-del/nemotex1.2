@@ -472,6 +472,8 @@ class ChatRepositoryTest {
                 sink = onEvent
             }
             override fun connect(endpointId: String) = Unit
+            override fun accept(endpointId: String) = Unit
+            override fun reject(endpointId: String) = Unit
             override fun send(endpointId: String, text: String) {
                 sent += endpointId to text
             }

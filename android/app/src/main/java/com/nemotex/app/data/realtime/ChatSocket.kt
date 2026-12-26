@@ -1,6 +1,8 @@
 package com.nemotex.app.data.realtime
 
+import android.util.Log
 import com.nemotex.app.data.auth.SessionProvider
+import com.nemotex.app.data.remote.ApiConfiguration
 import com.nemotex.app.data.remote.MessageDto
 import com.nemotex.app.data.remote.PeerDto
 import kotlinx.coroutines.CompletableDeferred
@@ -22,6 +24,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import kotlin.random.Random
 
 sealed interface ChatSocketEvent {
     /** The socket is open and ready. Sent again after every reconnect. */
@@ -150,6 +153,7 @@ class OkHttpChatSocket(
     private val http: OkHttpClient,
     private val tokens: SessionProvider,
     private val scope: CoroutineScope,
+    private val log: (String) -> Unit = { message -> Log.w("NEMOTEX-NET", message) },
 ) : ChatSocket {
     private val _events = MutableSharedFlow<ChatSocketEvent>(extraBufferCapacity = 64)
     override val events: SharedFlow<ChatSocketEvent> = _events.asSharedFlow()
@@ -157,6 +161,7 @@ class OkHttpChatSocket(
     private var socket: WebSocket? = null
     @Volatile
     private var stopped = true
+    private var reconnectAttempt = 0
 
     override fun start() {
         if (job?.isActive == true) return
@@ -166,6 +171,7 @@ class OkHttpChatSocket(
 
     override fun stop() {
         stopped = true
+        reconnectAttempt = 0
         socket?.close(1000, "bye")
         socket = null
         job?.cancel()
@@ -176,7 +182,7 @@ class OkHttpChatSocket(
         while (!stopped && currentCoroutineContext().isActive) {
             val token = tokens.freshToken()
             if (token == null) {
-                delay(RECONNECT_DELAY_MS)
+                delay(nextReconnectDelay())
                 continue
             }
             val closed = CompletableDeferred<Unit>()
@@ -188,6 +194,7 @@ class OkHttpChatSocket(
                 request,
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
+                        reconnectAttempt = 0
                         _events.tryEmit(ChatSocketEvent.Connected)
                     }
 
@@ -205,6 +212,14 @@ class OkHttpChatSocket(
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        val reason = t.message.orEmpty()
+                            .replace('\n', ' ')
+                            .replace('\r', ' ')
+                            .take(200)
+                        log(
+                            "WebSocket error: endpoint=${ApiConfiguration.safeEndpoint(url)} " +
+                                "error=${t.javaClass.simpleName} message=$reason",
+                        )
                         closed.complete(Unit)
                     }
                 },
@@ -212,11 +227,22 @@ class OkHttpChatSocket(
             socket = ws
             closed.await()
             socket = null
-            if (!stopped) delay(RECONNECT_DELAY_MS)
+            if (!stopped) {
+                delay(nextReconnectDelay())
+            }
         }
     }
 
+    private suspend fun nextReconnectDelay(): Long {
+        val exponential = (INITIAL_RECONNECT_DELAY_MS * (1L shl reconnectAttempt.coerceAtMost(5)))
+            .coerceAtMost(MAX_RECONNECT_DELAY_MS)
+        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(6)
+        val jitter = Random.nextLong(0L, (exponential / 2).coerceAtLeast(1L))
+        return exponential + jitter
+    }
+
     private companion object {
-        const val RECONNECT_DELAY_MS = 3_000L
+        const val INITIAL_RECONNECT_DELAY_MS = 1_000L
+        const val MAX_RECONNECT_DELAY_MS = 30_000L
     }
 }

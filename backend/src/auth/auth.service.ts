@@ -185,6 +185,16 @@ export class AuthService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
+        const target = Array.isArray(error.meta?.target) ? error.meta.target : [];
+        if (target.includes('email')) {
+          throw new ConflictException('That email is already in use');
+        }
+        if (target.includes('username')) {
+          throw new ConflictException('That username is already taken');
+        }
+        if (target.includes('phone')) {
+          throw new ConflictException('That phone number is already in use');
+        }
         throw new ConflictException('Email, username or phone is already registered');
       }
       throw error;

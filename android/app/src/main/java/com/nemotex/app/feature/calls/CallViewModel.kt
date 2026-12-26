@@ -16,8 +16,8 @@ class CallViewModel(private val repository: CallRepository) : ViewModel() {
     val muted: StateFlow<Boolean> = repository.muted
     val errorRes: StateFlow<Int?> = repository.errorRes
 
-    fun accept() {
-        viewModelScope.launch { runCatching { repository.accept() } }
+    fun accept(permissionsGranted: Boolean = true) {
+        viewModelScope.launch { runCatching { repository.accept(permissionsGranted) } }
     }
 
     fun decline() {

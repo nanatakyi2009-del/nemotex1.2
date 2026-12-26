@@ -19,6 +19,8 @@ import org.junit.Test
 private class FakeNearbyTransport : NearbyTransport {
     val sent = mutableListOf<Pair<String, String>>()
     val connected = mutableListOf<String>()
+    val accepted = mutableListOf<String>()
+    val rejected = mutableListOf<String>()
     var stopped = false
     var identity: String? = null
     var sink: ((NearbyEvent) -> Unit)? = null
@@ -30,6 +32,14 @@ private class FakeNearbyTransport : NearbyTransport {
 
     override fun connect(endpointId: String) {
         connected += endpointId
+    }
+
+    override fun accept(endpointId: String) {
+        accepted += endpointId
+    }
+
+    override fun reject(endpointId: String) {
+        rejected += endpointId
     }
 
     override fun send(endpointId: String, text: String) {
@@ -212,5 +222,20 @@ class NearbyChatRepositoryTest {
     fun failedConnectionSetsAnError() {
         transport.emit(NearbyEvent.Failed)
         assertEquals(com.nemotex.app.R.string.error_nearby_failed, repository.state.value.errorRes)
+    }
+
+    @Test
+    fun pairingRequiresExplicitApproval() {
+        transport.emit(NearbyEvent.PairingRequested("ep1", "Bob"))
+        assertEquals(listOf("Bob"), repository.state.value.pairingRequests.map { it.name })
+
+        repository.rejectPairing("ep1")
+        assertEquals(listOf("ep1"), transport.rejected)
+        assertTrue(repository.state.value.pairingRequests.isEmpty())
+
+        transport.emit(NearbyEvent.PairingRequested("ep2", "Carol"))
+        repository.approvePairing("ep2")
+        assertEquals(listOf("ep2"), transport.accepted)
+        assertTrue(repository.state.value.pairingRequests.isEmpty())
     }
 }

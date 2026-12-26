@@ -14,13 +14,54 @@ android {
         applicationId = "com.nemotex.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
 
-        // Local API from the Android emulator. Override with
-        // -PnemotexApiBaseUrl=https://your-host/v1/ for a device or a real server.
-        val apiBaseUrl = (project.findProperty("nemotexApiBaseUrl") as String?)
-            ?: "http://10.0.2.2:3000/v1/"
+        // API base URL must be set at build time. This prevents an APK for a
+        // physical phone from silently using the emulator-only 10.0.2.2 host.
+        //   emulator:     -PnemotexApiBaseUrl=http://10.0.2.2:3000/v1/ -PnemotexApiEnvironment=emulator
+        //   physical LAN: -PnemotexApiBaseUrl=http://<phone-reachable-host>:3000/v1/
+        //   production:   -PnemotexApiBaseUrl=https://your-domain.example/v1/
+        // The NEMOTEX_API_BASE_URL environment variable is also accepted.
+        val configuredApiBaseUrl = (project.findProperty("nemotexApiBaseUrl") as String?)
+            ?.trim()
+            ?.trim('"')
+            ?.takeIf { it.isNotEmpty() }
+            ?: System.getenv("NEMOTEX_API_BASE_URL")
+                ?.trim()
+                ?.trim('"')
+                ?.takeIf { it.isNotEmpty() }
+        val apiEnvironment = (project.findProperty("nemotexApiEnvironment") as String?)
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf { it.isNotEmpty() }
+            ?: if (configuredApiBaseUrl?.startsWith("https://") == true) "production" else "development"
+        val rawApiBaseUrl = configuredApiBaseUrl ?: if (apiEnvironment == "emulator") {
+            "http://10.0.2.2:3000/v1/"
+        } else {
+            null
+        }
+        require(rawApiBaseUrl != null) {
+            "API base URL is not configured. Pass -PnemotexApiBaseUrl=https://<host>/v1/ " +
+                "or set the NEMOTEX_API_BASE_URL environment variable. For the Android emulator " +
+                "only, pass -PnemotexApiEnvironment=emulator."
+        }
+        require(!rawApiBaseUrl.contains('"') && !rawApiBaseUrl.contains('\\')) {
+            "nemotexApiBaseUrl must not contain quotes or backslashes"
+        }
+        val apiBaseUrl = rawApiBaseUrl.trimEnd('/') + "/"
+        require(
+            apiBaseUrl.startsWith("https://") ||
+                apiBaseUrl.startsWith("http://10.0.2.2:") ||
+                apiBaseUrl.startsWith("http://192.168.") ||
+                apiBaseUrl.startsWith("http://10.") ||
+                apiBaseUrl.startsWith("http://172."),
+        ) { "nemotexApiBaseUrl must be HTTPS, the Android emulator host, or an RFC1918 LAN host" }
+        if (apiEnvironment == "production") {
+            require(apiBaseUrl.startsWith("https://")) {
+                "Production API configuration must use HTTPS"
+            }
+        }
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
 
         // Optional Firebase Cloud Messaging values. When all are empty, push

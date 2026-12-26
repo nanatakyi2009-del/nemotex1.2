@@ -95,6 +95,24 @@ interface MessageDao {
     suspend fun clearServerMessages()
 }
 
+@Dao
+interface FallbackDao {
+    @Query("SELECT * FROM fallback_attempts WHERE messageId = :messageId ORDER BY createdAt ASC")
+    suspend fun attemptsForMessage(messageId: String): List<FallbackAttemptEntity>
+
+    @Query("SELECT * FROM fallback_attempts WHERE conversationId = :conversationId ORDER BY createdAt DESC")
+    suspend fun attemptsForConversation(conversationId: String): List<FallbackAttemptEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAttempt(attempt: FallbackAttemptEntity)
+
+    @Query("SELECT * FROM fallback_policies WHERE conversationId = :conversationId")
+    suspend fun policy(conversationId: String): FallbackPolicyEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPolicy(policy: FallbackPolicyEntity)
+}
+
 data class ConversationCheckpoint(val conversationId: String, val maxSeq: Int)
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -134,9 +152,35 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `fallback_attempts` (" +
+                "`id` TEXT NOT NULL, `messageId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, " +
+                "`route` TEXT NOT NULL, `state` TEXT NOT NULL, `providerMessageId` TEXT, " +
+                "`idempotencyKey` TEXT NOT NULL, `consentRecorded` INTEGER NOT NULL DEFAULT 0, " +
+                "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_fallback_attempts_messageId` ON `fallback_attempts` (`messageId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_fallback_attempts_conversationId` ON `fallback_attempts` (`conversationId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_fallback_attempts_createdAt` ON `fallback_attempts` (`createdAt`)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `fallback_policies` (" +
+                "`conversationId` TEXT NOT NULL, `internetEnabled` INTEGER NOT NULL DEFAULT 1, " +
+                "`nearbyEnabled` INTEGER NOT NULL DEFAULT 0, `smsEnabled` INTEGER NOT NULL DEFAULT 0, " +
+                "`requireSmsApproval` INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(`conversationId`))",
+        )
+    }
+}
+
 @Database(
-    entities = [ConversationEntity::class, MessageEntity::class],
-    version = 5,
+    entities = [
+        ConversationEntity::class,
+        MessageEntity::class,
+        FallbackAttemptEntity::class,
+        FallbackPolicyEntity::class,
+    ],
+    version = 6,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -144,6 +188,8 @@ abstract class NemotexDatabase : RoomDatabase() {
     abstract fun conversationDao(): ConversationDao
 
     abstract fun messageDao(): MessageDao
+
+    abstract fun fallbackDao(): FallbackDao
 
     companion object {
         @Volatile
@@ -155,7 +201,13 @@ abstract class NemotexDatabase : RoomDatabase() {
                     context.applicationContext,
                     NemotexDatabase::class.java,
                     "nemotex.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
+                ).addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                ).build().also { instance = it }
             }
     }
 }

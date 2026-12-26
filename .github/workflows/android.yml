@@ -38,9 +38,34 @@ jobs:
       - name: Grant execute permission to gradlew
         run: chmod +x gradlew
       - name: Unit tests
-        run: ./gradlew testDebugUnitTest --console=plain
+        env:
+          NEMOTEX_API_BASE_URL: ${{ vars.NEMOTEX_API_BASE_URL }}
+        run: |
+          if [ -n "$NEMOTEX_API_BASE_URL" ]; then
+            ./gradlew testDebugUnitTest --console=plain "-PnemotexApiBaseUrl=$NEMOTEX_API_BASE_URL"
+          else
+            ./gradlew testDebugUnitTest --console=plain \
+              -PnemotexApiBaseUrl=http://10.0.2.2:3000/v1/ \
+              -PnemotexApiEnvironment=emulator
+          fi
       - name: Build debug APK
-        run: ./gradlew assembleDebug --console=plain
+        env:
+          NEMOTEX_API_BASE_URL: ${{ vars.NEMOTEX_API_BASE_URL }}
+        run: |
+          if [ -z "$NEMOTEX_API_BASE_URL" ]; then
+            echo "NEMOTEX_API_BASE_URL repository variable is not set." >&2
+            echo "Set it to the HTTPS backend URL ending in /v1/." >&2
+            exit 1
+          fi
+          case "$NEMOTEX_API_BASE_URL" in
+            https://*) ;;
+            *)
+              echo "NEMOTEX_API_BASE_URL must start with https:// for a phone build." >&2
+              exit 1
+              ;;
+          esac
+          echo "Building APK with API base URL: $NEMOTEX_API_BASE_URL"
+          ./gradlew assembleDebug --console=plain "-PnemotexApiBaseUrl=$NEMOTEX_API_BASE_URL"
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
