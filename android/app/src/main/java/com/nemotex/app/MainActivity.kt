@@ -3,9 +3,12 @@ package com.nemotex.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import com.nemotex.app.navigation.NemotexNavHost
 import com.nemotex.app.ui.theme.NemotexTheme
@@ -15,7 +18,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val container = (application as NemotexApplication).container
         setContent {
-            NemotexTheme {
+            val systemDark = isSystemInDarkTheme()
+            val preferences by container.themeController.preferences.collectAsState()
+            val wallpapers by container.themeController.wallpapers.collectAsState()
+            val resolved = container.themeController.resolve(preferences, systemDark)
+            NemotexTheme(resolvedTheme = resolved) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
@@ -28,6 +35,7 @@ class MainActivity : ComponentActivity() {
                         assistantRepository = container.assistantRepository,
                         onDeviceAssistant = container.onDeviceAssistant,
                         safetyRepository = container.safetyRepository,
+                        themeController = container.themeController,
                     )
                 }
             }
