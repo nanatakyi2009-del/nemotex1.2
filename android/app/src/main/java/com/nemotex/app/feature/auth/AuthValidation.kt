@@ -96,8 +96,22 @@ fun fieldErrorRes(error: FieldError): Int = when (error) {
 
 @StringRes
 fun authErrorRes(error: ApiException): Int = when (error.statusCode) {
+    400 -> R.string.error_invalid_details
     401 -> R.string.error_invalid_credentials
-    409 -> R.string.error_already_registered
+    409 -> conflictErrorRes(error.message.orEmpty())
     429 -> R.string.error_too_many_attempts
+    in 500..599 -> R.string.error_server
     else -> R.string.error_generic
+}
+
+@StringRes
+internal fun conflictErrorRes(serverMessage: String): Int {
+    val text = serverMessage.lowercase()
+    return when {
+        "email" in text && "username" in text -> R.string.error_already_registered
+        "email" in text -> R.string.error_email_in_use
+        "username" in text -> R.string.error_username_in_use
+        "phone" in text -> R.string.error_phone_in_use
+        else -> R.string.error_already_registered
+    }
 }

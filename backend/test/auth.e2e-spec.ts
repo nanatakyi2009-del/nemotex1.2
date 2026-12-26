@@ -54,17 +54,20 @@ describe('Auth and users (e2e)', () => {
       username: string;
       displayName: string;
       password: string;
+      phone: string;
     }> = {},
   ): Promise<AuthBody> => {
+    const payload: Record<string, unknown> = {
+      email: overrides.email ?? 'ada@example.com',
+      username: overrides.username ?? 'ada_lovelace',
+      displayName: overrides.displayName ?? 'Ada',
+      password: overrides.password ?? PASSWORD,
+      device: { name: 'Pixel test', platform: 'ANDROID' },
+    };
+    if (overrides.phone) payload.phone = overrides.phone;
     const res = await request(app.getHttpServer())
       .post('/v1/auth/register')
-      .send({
-        email: overrides.email ?? 'ada@example.com',
-        username: overrides.username ?? 'ada_lovelace',
-        displayName: overrides.displayName ?? 'Ada',
-        password: overrides.password ?? PASSWORD,
-        device: { name: 'Pixel test', platform: 'ANDROID' },
-      })
+      .send(payload)
       .expect(201);
     return res.body as AuthBody;
   };
@@ -89,9 +92,9 @@ describe('Auth and users (e2e)', () => {
     expect(stored.passwordHash.startsWith('$argon2id$')).toBe(true);
   });
 
-  it('rejects duplicate email or username with 409', async () => {
+  it('rejects duplicate email with 409 and a specific message', async () => {
     await register();
-    await request(app.getHttpServer())
+    const res = await request(app.getHttpServer())
       .post('/v1/auth/register')
       .send({
         email: 'ada@example.com',
@@ -100,7 +103,12 @@ describe('Auth and users (e2e)', () => {
         password: PASSWORD,
       })
       .expect(409);
-    await request(app.getHttpServer())
+    expect(res.body.message).toBe('That email is already in use');
+  });
+
+  it('rejects duplicate username with 409 and a specific message', async () => {
+    await register();
+    const res = await request(app.getHttpServer())
       .post('/v1/auth/register')
       .send({
         email: 'other@example.com',
@@ -109,6 +117,59 @@ describe('Auth and users (e2e)', () => {
         password: PASSWORD,
       })
       .expect(409);
+    expect(res.body.message).toBe('That username is already taken');
+  });
+
+  it('rejects duplicate phone with 409 and a specific message', async () => {
+    await register({ phone: '+15551234567' });
+    const res = await request(app.getHttpServer())
+      .post('/v1/auth/register')
+      .send({
+        email: 'other@example.com',
+        username: 'other_user',
+        displayName: 'Other',
+        password: PASSWORD,
+        phone: '+15551234567',
+      })
+      .expect(409);
+    expect(res.body.message).toBe('That phone number is already in use');
+  });
+
+  it('rejects invalid usernames and passwords with 400', async () => {
+    const base = {
+      email: 'x@example.com',
+      username: 'valid_name',
+      displayName: 'X',
+      password: PASSWORD,
+    };
+    for (const username of ['ab', 'bad-name', 'bad name', 'a'.repeat(31)]) {
+      const res = await request(app.getHttpServer())
+        .post('/v1/auth/register')
+        .send({ ...base, username })
+        .expect(400);
+      expect(JSON.stringify(res.body.message)).toContain('username must be 3-30 characters');
+    }
+    for (const password of ['short77', 'a'.repeat(129)]) {
+      const res = await request(app.getHttpServer())
+        .post('/v1/auth/register')
+        .send({ ...base, password })
+        .expect(400);
+      expect(JSON.stringify(res.body.message)).toContain('password must be');
+    }
+  });
+
+  it('rejects a registration without device.platform with 400', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/v1/auth/register')
+      .send({
+        email: 'platform@example.com',
+        username: 'platform_test',
+        displayName: 'Platform',
+        password: PASSWORD,
+        device: { name: 'Phone without platform' },
+      })
+      .expect(400);
+    expect(JSON.stringify(res.body.message)).toContain('device.platform');
   });
 
   it('validates input and rejects unknown fields', async () => {
