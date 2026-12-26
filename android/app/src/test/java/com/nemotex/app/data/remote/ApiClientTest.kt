@@ -6,11 +6,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import okhttp3.OkHttpClient
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLHandshakeException
 import kotlin.concurrent.thread
 
 private class OneShotHttpServer(
@@ -128,7 +132,89 @@ class ApiClientTest {
         assertTrue(output.contains("Network error"))
         assertTrue(output.contains("method=GET"))
         assertTrue(output.contains("endpoint=http://127.0.0.1:$port/v1/users/search"))
+        assertTrue(output.contains("kind=connection_refused"))
         assertFalse(output.contains("secret-token-123"))
         assertFalse(output.contains("hidden-query"))
+    }
+
+    private fun failingClient(error: IOException, logs: MutableList<String>): ApiClient {
+        val http = OkHttpClient.Builder()
+            .addInterceptor { throw error }
+            .build()
+        return ApiClient(
+            baseUrl = "https://nemotex1-2.onrender.com/v1/",
+            http = http,
+            log = { message -> logs += message },
+        )
+    }
+
+    private val registerBody =
+        """{"email":"ada@example.com","password":"secret-pass-9","device":{"name":"SM-A125F","platform":"ANDROID"}}"""
+
+    @Test
+    fun dnsFailureIsLoggedAsDnsWithoutSecrets() = runBlocking {
+        val logs = mutableListOf<String>()
+        val client = failingClient(UnknownHostException("Unable to resolve host nemotex1-2.onrender.com"), logs)
+
+        try {
+            client.post("auth/register", body = registerBody)
+            fail("Expected UnknownHostException")
+        } catch (_: UnknownHostException) {
+            // Expected.
+        }
+
+        val output = logs.single()
+        assertTrue(output.contains("kind=dns"))
+        assertTrue(output.contains("method=POST"))
+        assertTrue(output.contains("endpoint=https://nemotex1-2.onrender.com/v1/auth/register"))
+        assertFalse(output.contains("secret-pass-9"))
+        assertFalse(output.contains("ada@example.com"))
+    }
+
+    @Test
+    fun sslFailureIsLoggedAsSslWithoutSecrets() = runBlocking {
+        val logs = mutableListOf<String>()
+        val client = failingClient(SSLHandshakeException("Trust anchor for certification path not found"), logs)
+
+        try {
+            client.post("auth/register", body = registerBody)
+            fail("Expected SSLHandshakeException")
+        } catch (_: SSLHandshakeException) {
+            // Expected.
+        }
+
+        val output = logs.single()
+        assertTrue(output.contains("kind=ssl"))
+        assertTrue(output.contains("error=SSLHandshakeException"))
+        assertFalse(output.contains("secret-pass-9"))
+        assertFalse(output.contains("ada@example.com"))
+    }
+
+    @Test
+    fun timeoutIsLoggedAsTimeoutWithoutSecrets() = runBlocking {
+        val logs = mutableListOf<String>()
+        val client = failingClient(SocketTimeoutException("timeout"), logs)
+
+        try {
+            client.post("auth/register", body = registerBody)
+            fail("Expected SocketTimeoutException")
+        } catch (_: SocketTimeoutException) {
+            // Expected.
+        }
+
+        val output = logs.single()
+        assertTrue(output.contains("kind=timeout"))
+        assertTrue(output.contains("endpoint=https://nemotex1-2.onrender.com/v1/auth/register"))
+        assertFalse(output.contains("secret-pass-9"))
+        assertFalse(output.contains("ada@example.com"))
+    }
+
+    @Test
+    fun defaultClientTimeoutCoversRenderColdStart() {
+        val client = ApiClient.defaultClient()
+        assertTrue(client.connectTimeoutMillis >= 15_000)
+        assertTrue(client.readTimeoutMillis >= 60_000)
+        assertTrue(client.writeTimeoutMillis >= 20_000)
+        assertTrue(client.callTimeoutMillis >= client.readTimeoutMillis)
     }
 }

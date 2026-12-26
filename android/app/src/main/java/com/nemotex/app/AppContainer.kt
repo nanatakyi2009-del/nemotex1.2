@@ -101,7 +101,10 @@ class AppContainer(context: Context) {
 
     init {
         val endpoint = ApiConfiguration.safeEndpoint(BuildConfig.API_BASE_URL)
-        Log.i("NEMOTEX-NET", "API base URL: $endpoint")
+        Log.i(
+            "NEMOTEX-NET",
+            "NEMOTEX build ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) API base URL: $endpoint",
+        )
         if (ApiConfiguration.isEmulatorOnly(BuildConfig.API_BASE_URL)) {
             Log.w("NEMOTEX-NET", "Emulator-only API URL in use. A physical device cannot reach it.")
         }

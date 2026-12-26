@@ -12,13 +12,36 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 /**
  * Error returned by the NEMOTEX API (or the network layer).
  * The API sends `{ statusCode, message, error }`.
  */
 class ApiException(val statusCode: Int, message: String) : IOException(message)
+
+/** Network failure groups for safe diagnostics. These names are safe to log. */
+enum class NetworkFailureKind(val logValue: String) {
+    DNS("dns"),
+    SSL("ssl"),
+    TIMEOUT("timeout"),
+    CONNECTION_REFUSED("connection_refused"),
+    OTHER("other"),
+}
+
+/** Maps a network exception to a group without reading any request data. */
+internal fun classifyNetworkFailure(error: IOException): NetworkFailureKind = when {
+    error is UnknownHostException -> NetworkFailureKind.DNS
+    error is SSLException -> NetworkFailureKind.SSL
+    error is SocketTimeoutException || error is InterruptedIOException -> NetworkFailureKind.TIMEOUT
+    error is ConnectException -> NetworkFailureKind.CONNECTION_REFUSED
+    else -> NetworkFailureKind.OTHER
+}
 
 /**
  * Small HTTP wrapper over OkHttp. Paths are relative to the `/v1` base URL.
@@ -72,7 +95,7 @@ class ApiClient(
         }
 
     /** Downloads raw bytes from a route such as `media/:id`. */
-    suspend fun getBytes(path: String, token: String?): ByteArray =
+    suspend fun getBytes(path: String, token: String): ByteArray =
         withContext(Dispatchers.IO) {
             val builder = Request.Builder()
                 .url(baseUrl + path.trimStart('/'))
@@ -152,10 +175,12 @@ class ApiClient(
 
     private fun logNetworkFailure(method: String, path: String, error: IOException, authenticated: Boolean) {
         val endpoint = ApiConfiguration.safeEndpoint(baseUrl, path)
+        val kind = classifyNetworkFailure(error)
         val reason = error.message.orEmpty().replace('\n', ' ').replace('\r', ' ').take(200)
         log(
             "Network error: method=${method.uppercase()} endpoint=$endpoint " +
-                "authenticated=$authenticated error=${error.javaClass.simpleName} message=$reason",
+                "authenticated=$authenticated kind=${kind.logValue} " +
+                "error=${error.javaClass.simpleName} message=$reason",
         )
     }
 
@@ -178,10 +203,18 @@ class ApiClient(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM = "application/octet-stream".toMediaType()
 
-        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+        // Render Free web services sleep after 15 minutes of no traffic and
+        // need about one minute to wake. The read timeout must cover that wake.
+        internal const val CONNECT_TIMEOUT_SECONDS = 20L
+        internal const val READ_TIMEOUT_SECONDS = 90L
+        internal const val WRITE_TIMEOUT_SECONDS = 30L
+        internal const val CALL_TIMEOUT_SECONDS = 120L
+
+        internal fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .build()
     }
 }

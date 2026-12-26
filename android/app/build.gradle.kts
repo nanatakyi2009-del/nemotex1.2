@@ -14,8 +14,8 @@ android {
         applicationId = "com.nemotex.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
 
         // API base URL must be set at build time. This prevents an APK for a
         // physical phone from silently using the emulator-only 10.0.2.2 host.
