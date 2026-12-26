@@ -1,5 +1,6 @@
 package com.nemotex.app.data.remote
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -25,8 +26,9 @@ class ApiException(val statusCode: Int, message: String) : IOException(message)
 class ApiClient(
     baseUrl: String,
     private val http: OkHttpClient = defaultClient(),
+    private val log: (String) -> Unit = { message -> Log.w(TAG, message) },
 ) {
-    private val baseUrl = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
+    private val baseUrl = ApiConfiguration.normalizeBaseUrl(baseUrl)
     val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false
@@ -51,12 +53,19 @@ class ApiClient(
                 .url(baseUrl + path.trimStart('/'))
                 .header("Authorization", "Bearer $token")
                 .post(data.toRequestBody(OCTET_STREAM))
-            http.newCall(builder.build()).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw ApiException(response.code, errorMessage(text, response.code))
+            try {
+                http.newCall(builder.build()).execute().use { response ->
+                    val text = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw ApiException(response.code, errorMessage(text, response.code))
+                    }
+                    text
                 }
-                text
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: IOException) {
+                logNetworkFailure("POST", path, error, token != null)
+                throw error
             }
         }
 
@@ -67,12 +76,19 @@ class ApiClient(
                 .url(baseUrl + path.trimStart('/'))
                 .header("Authorization", "Bearer $token")
                 .get()
-            http.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) {
-                    val text = response.body?.string().orEmpty()
-                    throw ApiException(response.code, errorMessage(text, response.code))
+            try {
+                http.newCall(builder.build()).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val text = response.body?.string().orEmpty()
+                        throw ApiException(response.code, errorMessage(text, response.code))
+                    }
+                    response.body?.bytes() ?: ByteArray(0)
                 }
-                response.body?.bytes() ?: ByteArray(0)
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: IOException) {
+                logNetworkFailure("GET", path, error, token != null)
+                throw error
             }
         }
 
@@ -96,13 +112,29 @@ class ApiClient(
         if (token != null) {
             builder.header("Authorization", "Bearer $token")
         }
-        http.newCall(builder.build()).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw ApiException(response.code, errorMessage(text, response.code))
+        try {
+            http.newCall(builder.build()).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw ApiException(response.code, errorMessage(text, response.code))
+                }
+                text
             }
-            text
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            logNetworkFailure(method, path, error, token != null)
+            throw error
         }
+    }
+
+    private fun logNetworkFailure(method: String, path: String, error: IOException, authenticated: Boolean) {
+        val endpoint = ApiConfiguration.safeEndpoint(baseUrl, path)
+        val reason = error.message.orEmpty().replace('\n', ' ').replace('\r', ' ').take(200)
+        log(
+            "Network error: method=${method.uppercase()} endpoint=$endpoint " +
+                "authenticated=$authenticated error=${error.javaClass.simpleName} message=$reason",
+        )
     }
 
     private fun errorMessage(text: String, code: Int): String {
@@ -120,6 +152,7 @@ class ApiClient(
     }
 
     companion object {
+        private const val TAG = "NEMOTEX-NET"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM = "application/octet-stream".toMediaType()
 
