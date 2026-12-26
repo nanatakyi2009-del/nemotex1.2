@@ -16,6 +16,7 @@ android {
         targetSdk = 36
         versionCode = 2
         versionName = "0.1.1"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // API base URL must be set at build time. This prevents an APK for a
         // physical phone from silently using the emulator-only 10.0.2.2 host.
@@ -108,6 +109,14 @@ android {
         }
     }
 
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+        checkReleaseBuilds = false
+        xmlReport = true
+        htmlReport = true
+    }
+
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
@@ -152,5 +161,10 @@ dependencies {
     testImplementation(libs.coroutines.test)
     testImplementation(libs.robolectric)
 
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
     debugImplementation(libs.compose.ui.tooling)
+    debugImplementation(libs.compose.ui.test.manifest)
 }
