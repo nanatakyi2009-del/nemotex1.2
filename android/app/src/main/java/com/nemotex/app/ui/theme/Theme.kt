@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -66,9 +67,15 @@ fun NemotexTheme(
     val wallpaperManager = remember { WallpaperManager(context) }
     val wallpaperAsset = resolvedTheme?.wallpaper
 
-    val bitmap = remember(wallpaperAsset?.id, wallpaperAsset?.fileName) {
-        wallpaperAsset?.let { asset ->
-            runCatching { wallpaperManager.loadBitmap(asset, 1280) }.getOrNull()
+    val bitmap by produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        key1 = wallpaperAsset?.id,
+        key2 = wallpaperAsset?.fileName,
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            wallpaperAsset?.let { asset ->
+                runCatching { wallpaperManager.loadBitmap(asset, 1280) }.getOrNull()
+            }
         }
     }
 
@@ -90,8 +97,9 @@ fun NemotexTheme(
     val continuousEnabled = resolvedTheme != null &&
         ThemeAnimation.continuousEnabled(resolvedTheme) && isVisible
 
+    val wallpaperBitmap = bitmap
     val scrimColor by animateColorAsState(
-        targetValue = if (bitmap != null) Color(0x66000000) else Color.Transparent,
+        targetValue = if (wallpaperBitmap != null) Color(0x66000000) else Color.Transparent,
         animationSpec = tween(durationMillis = transitionMs.coerceAtLeast(1)),
         label = "wallpaperScrim",
     )
@@ -102,9 +110,9 @@ fun NemotexTheme(
         shapes = shapes,
         content = {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (bitmap != null) {
+                if (wallpaperBitmap != null) {
                     Image(
-                        bitmap = bitmap.asImageBitmap(),
+                        bitmap = wallpaperBitmap.asImageBitmap(),
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,

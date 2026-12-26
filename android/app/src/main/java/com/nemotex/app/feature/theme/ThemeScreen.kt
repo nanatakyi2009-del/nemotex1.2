@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -433,8 +434,13 @@ private fun WallpaperLibraryDialog(
                     Text("No imported wallpapers")
                 }
                 state.wallpapers.forEach { wallpaper ->
-                    val thumbnail = remember<android.graphics.Bitmap?>(wallpaper.fileName) {
-                        themeController.loadWallpaperThumbnail(wallpaper.fileName, 96)
+                    val thumbnail by produceState<android.graphics.Bitmap?>(
+                        initialValue = null,
+                        key1 = wallpaper.fileName,
+                    ) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { themeController.loadWallpaperThumbnail(wallpaper.fileName, 96) }.getOrNull()
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -443,9 +449,10 @@ private fun WallpaperLibraryDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (thumbnail != null) {
+                        val thumbnailBitmap = thumbnail
+                        if (thumbnailBitmap != null) {
                             Image(
-                                bitmap = thumbnail.asImageBitmap(),
+                                bitmap = thumbnailBitmap.asImageBitmap(),
                                 contentDescription = null,
                                 modifier = Modifier.size(48.dp),
                             )
@@ -489,4 +496,3 @@ private fun PresetCard(state: ThemeUiState, viewModel: ThemeViewModel) {
         }
     }
 }
-
