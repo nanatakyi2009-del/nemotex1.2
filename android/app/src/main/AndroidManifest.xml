@@ -19,6 +19,7 @@
     <application
         android:name=".NemotexApplication"
         android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:icon="@drawable/ic_nemotex"
         android:label="@string/app_name"
         android:supportsRtl="true"

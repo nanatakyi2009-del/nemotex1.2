@@ -17,19 +17,39 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        // Environment override:
-        //   emulator: http://10.0.2.2:3000/v1/
-        //   physical LAN: http://<phone-reachable-host>:3000/v1/
-        //   production: https://your-domain.example/v1/
+        // API base URL must be set at build time. This prevents an APK for a
+        // physical phone from silently using the emulator-only 10.0.2.2 host.
+        //   emulator:     -PnemotexApiBaseUrl=http://10.0.2.2:3000/v1/ -PnemotexApiEnvironment=emulator
+        //   physical LAN: -PnemotexApiBaseUrl=http://<phone-reachable-host>:3000/v1/
+        //   production:   -PnemotexApiBaseUrl=https://your-domain.example/v1/
+        // The NEMOTEX_API_BASE_URL environment variable is also accepted.
         val configuredApiBaseUrl = (project.findProperty("nemotexApiBaseUrl") as String?)
             ?.trim()
-            ?.trimEnd('/')
-            ?.plus("/")
-        val apiBaseUrl = configuredApiBaseUrl ?: "http://10.0.2.2:3000/v1/"
+            ?.trim('"')
+            ?.takeIf { it.isNotEmpty() }
+            ?: System.getenv("NEMOTEX_API_BASE_URL")
+                ?.trim()
+                ?.trim('"')
+                ?.takeIf { it.isNotEmpty() }
         val apiEnvironment = (project.findProperty("nemotexApiEnvironment") as String?)
             ?.trim()
             ?.lowercase()
+            ?.takeIf { it.isNotEmpty() }
             ?: if (configuredApiBaseUrl?.startsWith("https://") == true) "production" else "development"
+        val rawApiBaseUrl = configuredApiBaseUrl ?: if (apiEnvironment == "emulator") {
+            "http://10.0.2.2:3000/v1/"
+        } else {
+            null
+        }
+        require(rawApiBaseUrl != null) {
+            "API base URL is not configured. Pass -PnemotexApiBaseUrl=https://<host>/v1/ " +
+                "or set the NEMOTEX_API_BASE_URL environment variable. For the Android emulator " +
+                "only, pass -PnemotexApiEnvironment=emulator."
+        }
+        require(!rawApiBaseUrl.contains('"') && !rawApiBaseUrl.contains('\\')) {
+            "nemotexApiBaseUrl must not contain quotes or backslashes"
+        }
+        val apiBaseUrl = rawApiBaseUrl.trimEnd('/') + "/"
         require(
             apiBaseUrl.startsWith("https://") ||
                 apiBaseUrl.startsWith("http://10.0.2.2:") ||
