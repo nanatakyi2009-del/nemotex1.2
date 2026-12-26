@@ -15,7 +15,7 @@ class ThemeAnimationTest {
     @Test
     fun lowAndMediumUseApprovedDurations() {
         assertEquals(150, AnimationIntensity.LOW.transitionDurationMillis())
-        assertEquals(300, AnimationIntensity.MEDIUM.transitionDurationMillis())
+        assertEquals(250, AnimationIntensity.MEDIUM.transitionDurationMillis())
         assertTrue(AnimationIntensity.LOW.continuousDurationMillis() > 0)
         assertTrue(AnimationIntensity.MEDIUM.continuousDurationMillis() > 0)
     }

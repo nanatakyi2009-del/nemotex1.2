@@ -3,7 +3,7 @@ package com.nemotex.app.data.theme
 object ThemeAnimation {
     const val OFF_TRANSITION_MS = 0
     const val LOW_TRANSITION_MS = 150
-    const val MEDIUM_TRANSITION_MS = 300
+    const val MEDIUM_TRANSITION_MS = 250
 
     const val LOW_CONTINUOUS_MS = 8000
     const val MEDIUM_CONTINUOUS_MS = 4000
