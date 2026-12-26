@@ -48,6 +48,10 @@ class ThemeController(
         _wallpapers.value = wallpapers
     }
 
+    fun loadWallpaperThumbnail(fileName: String, maxDimension: Int): android.graphics.Bitmap? {
+        return wallpaperManager.loadWallpaperThumbnail(fileName, maxDimension)
+    }
+
     fun isReducedMotion(): Boolean {
         return runCatching {
             val resolver = context.contentResolver
