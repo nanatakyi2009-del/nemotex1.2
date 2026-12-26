@@ -83,6 +83,32 @@ class ApiClientTest {
     }
 
     @Test
+    fun httpErrorLogsStatusAndServerMessageWithoutSensitiveData() = runBlocking {
+        val body = """{"message":["device.platform must be one of the following values: ANDROID, WEB, DESKTOP"],"error":"Bad Request","statusCode":400}"""
+        val logs = mutableListOf<String>()
+        OneShotHttpServer(status = 400, body = body).use { server ->
+            val client = ApiClient(server.baseUrl, log = { message -> logs += message })
+            try {
+                client.post(
+                    "auth/register",
+                    body = """{"email":"ada@example.com","password":"correct-horse-9"}""",
+                )
+                fail("Expected ApiException")
+            } catch (error: ApiException) {
+                assertEquals(400, error.statusCode)
+            }
+        }
+
+        val output = logs.single()
+        assertTrue(output.contains("HTTP error"))
+        assertTrue(output.contains("method=POST"))
+        assertTrue(output.contains("status=400"))
+        assertTrue(output.contains("device.platform"))
+        assertFalse(output.contains("correct-horse-9"))
+        assertFalse(output.contains("ada@example.com"))
+    }
+
+    @Test
     fun networkFailureLogsEndpointWithoutTokenPasswordOrQuery() = runBlocking {
         val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
         val logs = mutableListOf<String>()
