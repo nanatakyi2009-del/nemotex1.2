@@ -57,7 +57,9 @@ class ApiClient(
                 http.newCall(builder.build()).execute().use { response ->
                     val text = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
-                        throw ApiException(response.code, errorMessage(text, response.code))
+                        val message = errorMessage(text, response.code)
+                        logHttpError("POST", path, response.code, message, token != null)
+                        throw ApiException(response.code, message)
                     }
                     text
                 }
@@ -80,7 +82,9 @@ class ApiClient(
                 http.newCall(builder.build()).execute().use { response ->
                     if (!response.isSuccessful) {
                         val text = response.body?.string().orEmpty()
-                        throw ApiException(response.code, errorMessage(text, response.code))
+                        val message = errorMessage(text, response.code)
+                        logHttpError("GET", path, response.code, message, token != null)
+                        throw ApiException(response.code, message)
                     }
                     response.body?.bytes() ?: ByteArray(0)
                 }
@@ -116,7 +120,9 @@ class ApiClient(
             http.newCall(builder.build()).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw ApiException(response.code, errorMessage(text, response.code))
+                    val message = errorMessage(text, response.code)
+                    logHttpError(method, path, response.code, message, token != null)
+                    throw ApiException(response.code, message)
                 }
                 text
             }
@@ -126,6 +132,22 @@ class ApiClient(
             logNetworkFailure(method, path, error, token != null)
             throw error
         }
+    }
+
+    /** Logs the status and server message of a failed request. Never logs bodies of successes. */
+    private fun logHttpError(
+        method: String,
+        path: String,
+        status: Int,
+        message: String,
+        authenticated: Boolean,
+    ) {
+        val endpoint = ApiConfiguration.safeEndpoint(baseUrl, path)
+        val safeMessage = message.replace('\n', ' ').replace('\r', ' ').take(300)
+        log(
+            "HTTP error: method=${method.uppercase()} endpoint=$endpoint status=$status " +
+                "authenticated=$authenticated message=$safeMessage",
+        )
     }
 
     private fun logNetworkFailure(method: String, path: String, error: IOException, authenticated: Boolean) {

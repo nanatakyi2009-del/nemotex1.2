@@ -219,6 +219,10 @@
     <string name="error_identifier_too_long">Use 254 characters or fewer.</string>
     <string name="error_invalid_credentials">Email, username or password is not correct.</string>
     <string name="error_already_registered">That email or username is already in use.</string>
+    <string name="error_email_in_use">That email is already in use. Sign in or use another email.</string>
+    <string name="error_username_in_use">That username is already taken. Choose another username.</string>
+    <string name="error_invalid_details">Some details are not valid. Check the fields and try again.</string>
+    <string name="error_server">The server has a problem. Try again in a moment.</string>
     <string name="error_too_many_attempts">Too many attempts. Wait a minute and try again.</string>
     <string name="error_generic">Something went wrong. Try again.</string>
     <string name="error_network">Cannot reach the server. Check your connection.</string>

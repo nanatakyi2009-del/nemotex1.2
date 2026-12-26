@@ -79,7 +79,7 @@ class AuthRepository(
                 password = password,
                 displayName = displayName.trim(),
                 phone = phone?.trim()?.ifEmpty { null },
-                device = DeviceDto(name = deviceName.take(80)),
+                device = DeviceDto(name = deviceName.take(80), platform = "ANDROID"),
             ),
         )
         accept(result)
@@ -90,7 +90,7 @@ class AuthRepository(
             LoginRequest(
                 identifier = identifier.trim().lowercase(),
                 password = password,
-                device = DeviceDto(name = deviceName.take(80)),
+                device = DeviceDto(name = deviceName.take(80), platform = "ANDROID"),
             ),
         )
         accept(result)
