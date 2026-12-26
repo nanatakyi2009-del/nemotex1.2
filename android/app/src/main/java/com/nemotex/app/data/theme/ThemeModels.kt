@@ -187,4 +187,32 @@ data class ThemePreferences(
     val version: Int = 1,
 )
 
+@Serializable
+data class ThemeExportManifest(
+    val formatVersion: Int = 1,
+    val exportedAt: Long = 0L,
+    val appVersion: String? = null,
+    val preset: ThemeExportPreset,
+    val wallpaper: ThemeExportWallpaper? = null,
+)
+
+@Serializable
+data class ThemeExportPreset(
+    val name: String,
+    val baseThemeId: String,
+    val mode: ThemeMode,
+    val animationIntensity: AnimationIntensity,
+)
+
+@Serializable
+data class ThemeExportWallpaper(
+    val fileName: String,
+    val format: String,
+    val width: Int,
+    val height: Int,
+    val entryName: String = "wallpaper.webp",
+)
+
+enum class ThemeImportResolution { RENAME, OVERWRITE, SKIP }
+
 const val DEFAULT_THEME_ID = "nemotex-default"

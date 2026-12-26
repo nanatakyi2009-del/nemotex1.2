@@ -22,7 +22,7 @@ data class ResolvedTheme(
 class ThemeController(
     private val store: ThemePreferencesStore,
     val wallpaperManager: WallpaperManager,
-    private val context: Context,
+    val context: Context,
 ) {
     private val _preferences = MutableStateFlow(store.loadPreferences())
     val preferences: StateFlow<ThemePreferences> = _preferences.asStateFlow()
