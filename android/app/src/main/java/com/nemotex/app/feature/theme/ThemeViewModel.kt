@@ -205,4 +205,179 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
         updatePreset(selectedId)
     }
 
-   
+    fun showRenameDialog(presetId: String) {
+        val current = _state.value
+        val preset = current.presets.firstOrNull { it.id == presetId } ?: return
+        _state.update {
+            it.copy(
+                showRenameDialog = true,
+                renamePresetId = presetId,
+                renamePresetName = preset.name,
+            )
+        }
+    }
+
+    fun closeRenameDialog() {
+        _state.update {
+            it.copy(showRenameDialog = false, renamePresetId = null, renamePresetName = "")
+        }
+    }
+
+    fun onRenamePresetNameChange(value: String) {
+        _state.update { it.copy(renamePresetName = value) }
+    }
+
+    fun renamePreset(presetId: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            _state.update { it.copy(message = "Enter a preset name") }
+            return
+        }
+        val current = _state.value
+        if (current.presets.any { it.id != presetId && it.name.equals(trimmed, ignoreCase = true) }) {
+            _state.update { it.copy(message = "That preset name already exists") }
+            return
+        }
+        val presets = current.presets.map { preset ->
+            if (preset.id == presetId) preset.copy(name = trimmed, updatedAt = System.currentTimeMillis()) else preset
+        }
+        controller.savePresets(presets)
+        _state.update {
+            it.copy(
+                presets = presets,
+                originalPresets = presets,
+                showRenameDialog = false,
+                renamePresetId = null,
+                renamePresetName = "",
+                message = "Preset renamed",
+            )
+        }
+    }
+
+    fun confirmRename() {
+        val current = _state.value
+        val id = current.renamePresetId ?: return
+        renamePreset(id, current.renamePresetName)
+    }
+
+    fun deletePreset(presetId: String) {
+        val current = _state.value
+        val presets = current.presets.filterNot { it.id == presetId }
+        val preferences = if (current.preferences.selectedPresetId == presetId) {
+            current.preferences.copy(selectedPresetId = null)
+        } else {
+            current.preferences
+        }
+        controller.savePresets(presets)
+        controller.savePreferences(preferences)
+        _state.update {
+            it.copy(
+                presets = presets,
+                originalPresets = presets,
+                preferences = preferences,
+                originalPreferences = preferences,
+                message = "Preset deleted",
+            )
+        }
+    }
+
+    fun applyPreset(presetId: String) {
+        val preset = _state.value.presets.firstOrNull { it.id == presetId } ?: return
+        val definition = ThemeCatalog.byId(preset.baseThemeId) ?: ThemeCatalog.default()
+        val preferences = ThemePreferences(
+            selectedThemeId = definition.id,
+            selectedPresetId = preset.id,
+            mode = preset.mode,
+            animationIntensity = preset.animationIntensity,
+            wallpaperId = preset.wallpaperId,
+        )
+        _state.update { it.copy(preferences = preferences) }
+    }
+
+    fun importWallpaper(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val result = controller.wallpaperManager.importWallpaper(uri, _state.value.wallpapers.size)
+            result.onSuccess { asset ->
+                val wallpapers = _state.value.wallpapers + asset
+                controller.saveWallpapers(wallpapers)
+                _state.update { current ->
+                    current.copy(
+                        wallpapers = wallpapers,
+                        originalWallpapers = wallpapers,
+                        preferences = current.preferences.copy(wallpaperId = asset.id, selectedPresetId = null),
+                        importError = null,
+                        message = "Wallpaper imported",
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(importError = error.message ?: "Cannot import wallpaper") }
+            }
+        }
+    }
+
+    fun deleteWallpaper(wallpaperId: String) {
+        val current = _state.value
+        if (wallpaperId == current.preferences.wallpaperId) {
+            _state.update { it.copy(message = "This wallpaper is in use") }
+            return
+        }
+        if (current.presets.any { it.wallpaperId == wallpaperId }) {
+            _state.update { it.copy(message = "This wallpaper is used by a saved preset") }
+            return
+        }
+        val asset = current.wallpapers.firstOrNull { it.id == wallpaperId } ?: return
+        controller.wallpaperManager.deleteFile(asset)
+        val wallpapers = current.wallpapers.filterNot { it.id == wallpaperId }
+        controller.saveWallpapers(wallpapers)
+        _state.update { it.copy(wallpapers = wallpapers, originalWallpapers = wallpapers, message = "Wallpaper deleted") }
+    }
+
+    fun resetToDefault() {
+        val preferences = ThemePreferences()
+        controller.savePreferences(preferences)
+        controller.savePresets(_state.value.presets)
+        controller.saveWallpapers(_state.value.wallpapers)
+        _state.update {
+            it.copy(
+                preferences = preferences,
+                originalPreferences = preferences,
+                originalPresets = it.presets,
+                originalWallpapers = it.wallpapers,
+                message = "Reset to default",
+            )
+        }
+    }
+
+    fun cancel() {
+        val current = _state.value
+        val original = current.originalPreferences
+        val originalPresets = current.originalPresets
+        val originalWallpapers = current.originalWallpapers
+        controller.savePreferences(original)
+        controller.savePresets(originalPresets)
+        controller.saveWallpapers(originalWallpapers)
+        _state.update {
+            it.copy(
+                preferences = original,
+                presets = originalPresets,
+                wallpapers = originalWallpapers,
+                showPreview = false,
+                showPresetDialog = false,
+                showRenameDialog = false,
+                showWallpaperLibrary = false,
+                message = "Changes canceled",
+            )
+        }
+    }
+
+    fun clearMessage() {
+        _state.update { it.copy(message = null, importError = null) }
+    }
+
+    class Factory(private val controller: ThemeController) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return ThemeViewModel(controller) as T
+        }
+    }
+}
