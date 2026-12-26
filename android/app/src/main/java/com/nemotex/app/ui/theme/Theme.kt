@@ -1,85 +1,151 @@
-umport android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+package com.nemotex.app.ui.theme
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.nemotex.app.data.theme.AnimationIntensity
-import com.nemotex.app.data.theme.ThemeCatalog
-import com.nemotex.app.data.theme.ThemeCategory
-import com.nemotex.app.data.theme.ThemeController
-import com.nemotex.app.data.theme.ThemeMode
-import com.nemotex.app.ui.components.NemoScreen
+import com.nemotex.app.data.theme.ResolvedTheme
+import com.nemotex.app.data.theme.ThemeAnimation
+import com.nemotex.app.data.theme.WallpaperManager
 
 @Composable
-fun ThemeScreen(
-    themeController: ThemeController,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
+fun NemotexTheme(
+    resolvedTheme: ResolvedTheme? = null,
+    content: @Composable () -> Unit,
 ) {
-    val viewModel: ThemeViewModel = viewModel(factory = ThemeViewModel.Factory(themeController))
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val colorScheme = resolvedTheme?.colorScheme ?: run {
+        androidx.compose.material3.darkColorScheme(
+            primary = NemotexCoral,
+            onPrimary = NemotexNavyDeep,
+            primaryContainer = NemotexNavySurface,
+            onPrimaryContainer = NemotexMist,
+            secondary = NemotexTurquoise,
+            onSecondary = NemotexNavyDeep,
+            secondaryContainer = NemotexNavySurface,
+            onSecondaryContainer = NemotexMist,
+            background = NemotexNavy,
+            onBackground = NemotexMist,
+            surface = NemotexNavySurface,
+            onSurface = NemotexMist,
+            surfaceVariant = NemotexNavySurface,
+            onSurfaceVariant = NemotexSlate,
+            outline = NemotexSlate,
+            outlineVariant = NemotexSlate,
+            error = NemotexError,
+            onError = NemotexNavyDeep,
+        )
+    }
+    val shapes = resolvedTheme?.shapes ?: MaterialTheme.shapes
+    val intensity = resolvedTheme?.animationIntensity ?: AnimationIntensity.MEDIUM
+    val transitionMs = com.nemotex.app.data.theme.ThemeAnimation.transitionDurationMillis(intensity)
     val context = LocalContext.current
+    val wallpaperManager = remember { WallpaperManager(context) }
+    val wallpaperAsset = resolvedTheme?.wallpaper
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri: Uri? ->
-        if (uri != null) viewModel.importWallpaper(uri)
+    val bitmap = remember(wallpaperAsset?.id, wallpaperAsset?.fileName) {
+        wallpaperAsset?.let { asset ->
+            runCatching { wallpaperManager.loadBitmap(asset, 1280) }.getOrNull()
+        }
     }
 
-    NemoScreen(title = "Theme Studio", onBack = onBack, modifier = modifier) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-  
+    // Track app visibility to pause continuous effects.
+    var isVisible by remember { mutableStateOf(true) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isVisible = true
+                Lifecycle.Event.ON_PAUSE -> isVisible = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val continuousEnabled = resolvedTheme != null &&
+        ThemeAnimation.continuousEnabled(resolvedTheme) && isVisible
+
+    val scrimColor by animateColorAsState(
+        targetValue = if (bitmap != null) Color(0x66000000) else Color.Transparent,
+        animationSpec = tween(durationMillis = transitionMs.coerceAtLeast(1)),
+        label = "wallpaperScrim",
+    )
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = NemotexTypography,
+        shapes = shapes,
+        content = {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(scrimColor),
+                    )
+                }
+
+                if (continuousEnabled) {
+                    val transition = rememberInfiniteTransition(label = "themeContinuous")
+                    val phase by transition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(
+                                durationMillis = com.nemotex.app.data.theme.ThemeAnimation.continuousDurationMillis(intensity).coerceAtLeast(1),
+                                easing = LinearEasing,
+                            ),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "themePhase",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.06f * phase),
+                                        Color.Transparent,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
+
+                content()
+            }
+        },
+    )
+}
