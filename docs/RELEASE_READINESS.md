@@ -18,7 +18,11 @@
 
 ## Known limitations
 
-- No physical Android device or emulator was available for this task.
+- Physical-device tests passed on a Samsung Galaxy A12 for registration,
+  sign-in, session persistence after app restart and profile loading. Calls,
+  Nearby Chat, attachments and offline flows are not yet tested on hardware.
+- CI debug APKs use a new debug signing key on each run. Uninstall the previous
+  debug app before installing a new CI APK.
 - Nearby Chat has explicit approval but does not yet implement application-
   cryptographic pairing verification or a peer-identity challenge.
 - Google Nearby Connections transport security is not equivalent to a verified
@@ -33,9 +37,8 @@
   volume or object-storage implementation.
 - Production push, email, SMS and TURN/ICE providers require credentials and
   real-service testing.
-- Android APK generation: passed in GitHub Actions on the upgrade branch.
-  The local environment initially could not resolve AGP dependencies; CI
-  resolved them successfully.
+- Android APK generation: passed locally and in GitHub Actions on the upgrade
+  branch.
 
 ## Deployment requirements
 
@@ -49,11 +52,16 @@
 ## Testing results
 
 - Backend build: passed.
-- Backend test suite: 17 suites and 63 tests passed with an embedded PostgreSQL
+- Backend test suite: 17 suites and 67 tests passed with an embedded PostgreSQL
   instance running as a non-root user.
-- Android unit tests: passed in the GitHub Actions `Android CI` rerun.
-- Android debug APK build: passed and uploaded as `nemotex-debug-apk`.
-- Real-device, emulator, instrumentation and live-provider tests: not run.
+- Android unit tests: 124 tests passed locally and in GitHub Actions run
+  https://github.com/nanatakyi2009-del/nemotex1.2/actions/runs/51935869914.
+- Android debug APK build: passed and uploaded as `nemotex-debug-apk`
+  (version 0.1.1, versionCode 2).
+- Physical device: registration, sign-in, session persistence after reopening
+  the app and profile loading passed on a Samsung Galaxy A12.
+- Emulator, instrumentation, other device flows and live-provider tests: not
+  run.
 
 ## Release blockers
 

@@ -22,6 +22,14 @@
   and approval-gated SMS decisions.
 - Added persisted fallback attempts and per-conversation fallback policies with
   Room migration 5 to 6.
+- Fixed Android registration by always sending `device.platform = "ANDROID"`
+  and added specific auth error messages.
+- Added safe network and HTTP error logs under `NEMOTEX-NET`, including DNS,
+  SSL, timeout and connection-refused failure kinds. No secrets are logged.
+- Raised OkHttp timeouts so a sleeping Render free service can wake before the
+  client times out.
+- Backend registration now returns specific duplicate email, username and
+  phone messages.
 
 ## B. What was improved
 
@@ -38,15 +46,14 @@
 | Test | Passed | Actually ran | Limitation |
 |---|---:|---:|---|
 | Backend TypeScript build | Yes | Yes | `npm run build` passed |
-| Backend Jest suite | Yes | Yes | 17 suites, 63 tests; run under non-root with PostgreSQL |
-| Android unit tests | Yes | Yes | Passed in GitHub Actions run 51826255430 |
-| Android debug APK | Yes | Yes | `app-debug.apk` built and uploaded |
-| Fallback foundation unit tests | Yes | Yes | Passed in GitHub Actions run 51829337473 |
-| Fallback foundation APK build | Yes | Yes | Artifact uploaded in run 51829337473 |
-| Android instrumentation | No | No | No emulator/device available |
-| Nearby two-device pairing | No | No | Physical devices not available |
+| Backend Jest suite | Yes | Yes | 17 suites, 67 tests; run under non-root with PostgreSQL |
+| Android unit tests | Yes | Yes | 124 tests; local run and GitHub Actions run 51935869914 |
+| Android debug APK | Yes | Yes | `app-debug.apk` built and uploaded (version 0.1.1, code 2) |
+| Physical device: registration, sign-in, session persistence, profile loading | Yes | Yes | Samsung Galaxy A12 against the deployed HTTPS backend |
+| Android instrumentation | No | No | No emulator available |
+| Nearby two-device pairing | No | No | Physical devices not tested |
 | Voice/video real-device calls | No | No | Physical devices and TURN provider unavailable |
-| Live backend reachability | No | No | No deployed backend or credentials |
+| Other physical-device flows | No | No | Not yet tested on hardware |
 
 ## D. Remaining issues
 
@@ -58,22 +65,22 @@
 - Production media storage is not durable across ephemeral deployments.
 - Incoming and outgoing calls need real foreground/background lifecycle testing.
 - Provider integrations require real credentials and external testing.
-- Android dependency resolution and APK generation remain environment-blocked.
 
 ## E. APK information
 
 - Filename: `app-debug.apk`
-- Build date: 2026-12-25
+- Build date: 2026-12-26
 - Build variant: `debug`
-- Version: `0.1.0` / `1`
-- File size: 60,980,700 bytes (60.98 MB)
-- GitHub Actions run: https://github.com/nanatakyi2009-del/nemotex1.2/actions/runs/51826255430
-- GitHub Actions artifact: https://github.com/nanatakyi2009-del/nemotex1.2/actions/runs/51826255430/artifacts
+- Version: `0.1.1` / `2`
+- File size: 60,998,892 bytes (61.00 MB)
+- GitHub Actions run: https://github.com/nanatakyi2009-del/nemotex1.2/actions/runs/51935869914
+- GitHub Actions artifact: https://github.com/nanatakyi2009-del/nemotex1.2/actions/runs/51935869914/artifacts
 
 ## F. Physical-device testing checklist
 
-- [ ] Install the APK on Android 26–36 devices.
-- [ ] Confirm HTTPS production or LAN HTTP API configuration.
+- [x] Install the APK on Android 26–36 devices (Samsung Galaxy A12).
+- [x] Confirm HTTPS production or LAN HTTP API configuration.
+- [x] Registration, sign-in, profile loading and session persistence after app restart.
 - [ ] Sign in and refresh a session after access-token expiry.
 - [ ] Send/receive text and media messages across network loss.
 - [ ] Verify delivery, retry, duplicate prevention and missed-message sync.
