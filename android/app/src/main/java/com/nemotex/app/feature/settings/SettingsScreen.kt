@@ -42,6 +42,7 @@ fun SettingsScreen(
     onSignOut: () -> Unit,
     onEditProfile: () -> Unit,
     onOpenStudio: () -> Unit,
+    onOpenTheme: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenContacts: () -> Unit,
     onOpenAssistant: () -> Unit,
@@ -155,7 +156,8 @@ fun SettingsScreen(
             }
             SettingsItem(stringResource(R.string.settings_notifications), onClick = onOpenNotifications)
             SettingsItem(stringResource(R.string.settings_privacy))
-            SettingsItem(stringResource(R.string.settings_appearance))
+            SettingsItem(stringResource(R.string.settings_appearance), onClick = onOpenTheme)
+            SettingsItem(stringResource(R.string.settings_theme_studio), onClick = onOpenTheme)
             SettingsItem(stringResource(R.string.settings_about))
             if (user != null) {
                 Spacer(Modifier.height(16.dp))
