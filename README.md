@@ -56,11 +56,27 @@ Check the helper functions with `node --test web/app.test.mjs`.
 
 ## Android quick start
 
+The API base URL is required at build time. The build stops when it is
+missing. It does not fall back to the emulator address for a phone build.
+
 ```bash
 cd android
-./gradlew testDebugUnitTest
-./gradlew assembleDebug     # output: app/build/outputs/apk/debug/app-debug.apk
+
+# Unit tests with the emulator URL (explicit opt-in):
+./gradlew testDebugUnitTest \
+  -PnemotexApiBaseUrl=http://10.0.2.2:3000/v1/ \
+  -PnemotexApiEnvironment=emulator
+
+# Debug APK for a physical phone. Use the real HTTPS backend URL:
+./gradlew assembleDebug -PnemotexApiBaseUrl=https://<backend-host>/v1/
+# output: app/build/outputs/apk/debug/app-debug.apk
 ```
+
+You can also set the `NEMOTEX_API_BASE_URL` environment variable or the
+`nemotexApiBaseUrl` property in `~/.gradle/gradle.properties`. In GitHub
+Actions, set the repository variable `NEMOTEX_API_BASE_URL` to the HTTPS
+backend URL ending in `/v1/`. The Android CI workflow passes it to Gradle and
+refuses to build the APK when it is missing or not HTTPS.
 
 ## Status
 
