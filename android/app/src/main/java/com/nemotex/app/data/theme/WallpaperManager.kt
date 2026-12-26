@@ -88,6 +88,19 @@ class WallpaperManager(private val context: Context) {
 
     fun fileFor(asset: WallpaperAsset): File = File(directory, asset.fileName)
 
+    fun loadWallpaperThumbnail(fileName: String, maxDimension: Int): android.graphics.Bitmap? {
+        val file = File(directory, fileName)
+        if (!file.isFile) return null
+        return runCatching {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val options = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+            }
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)
+        }.getOrNull()
+    }
+
     fun exists(asset: WallpaperAsset): Boolean = fileFor(asset).isFile
 
     fun deleteFile(asset: WallpaperAsset): Boolean {
