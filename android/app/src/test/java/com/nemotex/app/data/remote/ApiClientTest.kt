@@ -1,0 +1,108 @@
+package com.nemotex.app.data.remote
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.BufferedReader
+import java.io.IOException
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
+
+private class OneShotHttpServer(
+    private val status: Int,
+    private val body: String,
+) : AutoCloseable {
+    private val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+    val baseUrl: String = "http://127.0.0.1:${server.localPort}/v1/"
+
+    @Volatile
+    var requestLine: String? = null
+
+    private val worker = thread(start = true, isDaemon = true) {
+        try {
+            server.accept().use { socket ->
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                requestLine = reader.readLine()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                }
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                val reason = if (status == 200) "OK" else "Error"
+                val headers = "HTTP/1.1 $status $reason\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${bytes.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                val output = socket.getOutputStream()
+                output.write(headers.toByteArray(Charsets.US_ASCII))
+                output.write(bytes)
+                output.flush()
+            }
+        } catch (_: Exception) {
+            // The test closes the server when it ends.
+        }
+    }
+
+    override fun close() {
+        server.close()
+        worker.join(2_000)
+    }
+}
+
+class ApiClientTest {
+    @Test
+    fun getUsesConfiguredBaseUrlForHealthEndpoint() = runBlocking {
+        val body = """{"status":"ok","service":"nemotex-api"}"""
+        OneShotHttpServer(status = 200, body = body).use { server ->
+            val client = ApiClient(server.baseUrl.removeSuffix("/"), log = {})
+
+            assertEquals(body, client.get("health"))
+            assertEquals("GET /v1/health HTTP/1.1", server.requestLine)
+        }
+    }
+
+    @Test
+    fun httpErrorBecomesApiExceptionWithServerMessage() = runBlocking {
+        val body = """{"message":"Invalid credentials","error":"Unauthorized","statusCode":401}"""
+        OneShotHttpServer(status = 401, body = body).use { server ->
+            val client = ApiClient(server.baseUrl, log = {})
+            try {
+                client.post("auth/login", body = """{"identifier":"a","password":"b"}""")
+                fail("Expected ApiException")
+            } catch (error: ApiException) {
+                assertEquals(401, error.statusCode)
+                assertEquals("Invalid credentials", error.message)
+            }
+            assertEquals("POST /v1/auth/login HTTP/1.1", server.requestLine)
+        }
+    }
+
+    @Test
+    fun networkFailureLogsEndpointWithoutTokenPasswordOrQuery() = runBlocking {
+        val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val logs = mutableListOf<String>()
+        val client = ApiClient(
+            baseUrl = "http://127.0.0.1:$port/v1/",
+            log = { message -> logs += message },
+        )
+
+        try {
+            client.get("users/search?q=hidden-query", token = "secret-token-123")
+            fail("Expected IOException")
+        } catch (_: IOException) {
+            // Expected: nothing listens on this port.
+        }
+
+        val output = logs.joinToString("\n")
+        assertTrue(output.contains("Network error"))
+        assertTrue(output.contains("method=GET"))
+        assertTrue(output.contains("endpoint=http://127.0.0.1:$port/v1/users/search"))
+        assertFalse(output.contains("secret-token-123"))
+        assertFalse(output.contains("hidden-query"))
+    }
+}
