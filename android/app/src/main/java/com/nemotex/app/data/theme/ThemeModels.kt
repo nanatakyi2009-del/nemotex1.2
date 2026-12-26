@@ -117,6 +117,18 @@ data class ThemeTokens(
         }
     }
 
+    fun listColors(): List<Color> = listOf(
+        primary,
+        secondary,
+        tertiary,
+        primaryContainer,
+        secondaryContainer,
+        tertiaryContainer,
+        surface,
+        surfaceVariant,
+        background,
+    )
+
     fun toShapes(): Shapes {
         val radius = when (shapeFamily) {
             ShapeFamily.SOFT -> 24.dp
