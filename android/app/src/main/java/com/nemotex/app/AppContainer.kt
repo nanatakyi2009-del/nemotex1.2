@@ -3,6 +3,7 @@ package com.nemotex.app
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import com.nemotex.app.data.assistant.AssistantRepository
 import com.nemotex.app.data.assistant.MlKitOnDeviceAssistant
 import com.nemotex.app.data.assistant.OnDeviceAssistant
@@ -18,6 +19,7 @@ import com.nemotex.app.data.nearby.NearbyConnectionsTransport
 import com.nemotex.app.data.realtime.ChatSocket
 import com.nemotex.app.data.realtime.OkHttpChatSocket
 import com.nemotex.app.data.remote.ApiClient
+import com.nemotex.app.data.remote.ApiConfiguration
 import com.nemotex.app.data.safety.SafetyRepository
 import com.nemotex.app.data.remote.AssistantApi
 import com.nemotex.app.data.remote.AuthApi
@@ -98,6 +100,14 @@ class AppContainer(context: Context) {
     )
 
     init {
+        val endpoint = ApiConfiguration.safeEndpoint(BuildConfig.API_BASE_URL)
+        Log.i("NEMOTEX-NET", "API base URL: $endpoint")
+        if (ApiConfiguration.isEmulatorOnly(BuildConfig.API_BASE_URL)) {
+            Log.w("NEMOTEX-NET", "Emulator-only API URL in use. A physical device cannot reach it.")
+        }
+        ApiConfiguration.deviceProblem(BuildConfig.API_BASE_URL)?.let { problem ->
+            Log.w("NEMOTEX-NET", "API configuration warning: $problem")
+        }
         callRepository.start()
         // Remove the push token before the session ends, while the token is still valid.
         authRepository.setBeforeLogout { pushRegistrar.onSignOut() }
