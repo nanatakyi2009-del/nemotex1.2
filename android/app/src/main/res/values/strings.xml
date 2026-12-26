@@ -208,6 +208,7 @@
     <string name="error_contact_self">You cannot add yourself as a contact.</string>
     <string name="error_search_query">Use 2–30 letters, digits or underscores.</string>
     <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme_studio">Theme Studio</string>
     <string name="settings_about">About</string>
     <string name="error_required">This field is required.</string>
     <string name="error_invalid_email">Enter a valid email address.</string>

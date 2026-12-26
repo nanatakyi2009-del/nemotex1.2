@@ -24,6 +24,7 @@ import com.nemotex.app.data.call.CallState
 import com.nemotex.app.data.chat.ChatRepository
 import com.nemotex.app.data.nearby.NearbyChatRepository
 import com.nemotex.app.data.safety.SafetyRepository
+import com.nemotex.app.data.theme.ThemeController
 import com.nemotex.app.feature.assistant.AssistantScreen
 import com.nemotex.app.feature.auth.ForgotPasswordScreen
 import com.nemotex.app.feature.auth.LoginScreen
@@ -39,6 +40,7 @@ import com.nemotex.app.feature.settings.DevicesScreen
 import com.nemotex.app.feature.settings.NotificationsScreen
 import com.nemotex.app.feature.settings.ProfileEditScreen
 import com.nemotex.app.feature.settings.SettingsScreen
+import com.nemotex.app.feature.theme.ThemeScreen
 import com.nemotex.app.feature.sos.SosScreen
 import com.nemotex.app.feature.studio.StudioScreen
 import com.nemotex.app.feature.welcome.WelcomeScreen
@@ -61,6 +63,7 @@ object NemotexRoutes {
     const val NEARBY = "nearby"
     const val ASSISTANT = "assistant"
     const val STUDIO = "studio"
+    const val THEME = "theme"
     const val REPORTS = "reports"
     const val SOS = "sos"
 
@@ -78,6 +81,7 @@ fun NemotexNavHost(
     assistantRepository: AssistantRepository,
     onDeviceAssistant: OnDeviceAssistant,
     safetyRepository: SafetyRepository,
+    themeController: ThemeController,
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
 ) {
@@ -235,6 +239,12 @@ fun NemotexNavHost(
                 onBack = { navController.popBackStack() },
             )
         }
+        composable(NemotexRoutes.THEME) {
+            ThemeScreen(
+                themeController = themeController,
+                onBack = { navController.popBackStack() },
+            )
+        }
         composable(NemotexRoutes.REPORTS) {
             ReportsAppealsScreen(
                 safetyRepository = safetyRepository,
@@ -293,6 +303,7 @@ fun NemotexNavHost(
                 onBack = { navController.popBackStack() },
                 onEditProfile = { navController.navigate(NemotexRoutes.PROFILE) },
                 onOpenStudio = { navController.navigate(NemotexRoutes.STUDIO) },
+                onOpenTheme = { navController.navigate(NemotexRoutes.THEME) },
                 onOpenDevices = { navController.navigate(NemotexRoutes.DEVICES) },
                 onOpenContacts = { navController.navigate(NemotexRoutes.CONTACTS) },
                 onOpenAssistant = { navController.navigate(NemotexRoutes.ASSISTANT) },

@@ -14,6 +14,9 @@ import com.nemotex.app.data.call.CallRepository
 import com.nemotex.app.data.call.WebRtcCallEngine
 import com.nemotex.app.data.chat.ChatRepository
 import com.nemotex.app.data.local.NemotexDatabase
+import com.nemotex.app.data.theme.ThemeController
+import com.nemotex.app.data.theme.ThemePreferencesStore
+import com.nemotex.app.data.theme.WallpaperManager
 import com.nemotex.app.data.nearby.NearbyChatRepository
 import com.nemotex.app.data.nearby.NearbyConnectionsTransport
 import com.nemotex.app.data.realtime.ChatSocket
@@ -62,6 +65,9 @@ class AppContainer(context: Context) {
     val onDeviceAssistant: OnDeviceAssistant = MlKitOnDeviceAssistant()
     private val safetyApi: SafetyApi = HttpSafetyApi(apiClient)
     val safetyRepository = SafetyRepository(api = safetyApi, tokens = authRepository)
+    val themePreferencesStore = ThemePreferencesStore(appContext)
+    val wallpaperManager = WallpaperManager(appContext)
+    val themeController = ThemeController(themePreferencesStore, wallpaperManager, appContext)
     private val pushApi: PushApi = HttpPushApi(apiClient)
     private val pushRegistrar = PushRegistrar(pushApi, authRepository)
     private val chatSocket: ChatSocket = OkHttpChatSocket(
