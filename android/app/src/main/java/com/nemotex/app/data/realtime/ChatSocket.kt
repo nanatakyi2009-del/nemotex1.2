@@ -1,6 +1,8 @@
 package com.nemotex.app.data.realtime
 
+import android.util.Log
 import com.nemotex.app.data.auth.SessionProvider
+import com.nemotex.app.data.remote.ApiConfiguration
 import com.nemotex.app.data.remote.MessageDto
 import com.nemotex.app.data.remote.PeerDto
 import kotlinx.coroutines.CompletableDeferred
@@ -151,6 +153,7 @@ class OkHttpChatSocket(
     private val http: OkHttpClient,
     private val tokens: SessionProvider,
     private val scope: CoroutineScope,
+    private val log: (String) -> Unit = { message -> Log.w("NEMOTEX-NET", message) },
 ) : ChatSocket {
     private val _events = MutableSharedFlow<ChatSocketEvent>(extraBufferCapacity = 64)
     override val events: SharedFlow<ChatSocketEvent> = _events.asSharedFlow()
@@ -209,6 +212,14 @@ class OkHttpChatSocket(
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        val reason = t.message.orEmpty()
+                            .replace('\n', ' ')
+                            .replace('\r', ' ')
+                            .take(200)
+                        log(
+                            "WebSocket error: endpoint=${ApiConfiguration.safeEndpoint(url)} " +
+                                "error=${t.javaClass.simpleName} message=$reason",
+                        )
                         closed.complete(Unit)
                     }
                 },
