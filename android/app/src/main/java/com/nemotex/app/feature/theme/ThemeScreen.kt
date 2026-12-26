@@ -233,9 +233,7 @@ private fun ThemeGrid(
 ) {
     val themes = remember(category) {
         ThemeCatalog.themes.filter { theme ->
-            category == ThemeCategory.FEATURED && theme.featured ||
-                category == ThemeCategory.ALL ||
-                theme.category == category
+            category == ThemeCategory.ALL || theme.category == category
         }.distinctBy { it.id }
     }
     LazyVerticalGrid(
@@ -243,7 +241,6 @@ private fun ThemeGrid(
         modifier = Modifier.height(240.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        userScrollEnabled = true,
     ) {
         items(themes, key = { it.id }) { theme ->
             ThemeCard(
@@ -275,7 +272,7 @@ private fun ThemeCard(
         },
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ThemePreview(theme, dark = true)
+            ThemePreview(definition = theme, dark = true)
             Text(theme.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 theme.category.name.lowercase().replaceFirstChar { it.uppercase() },
@@ -389,7 +386,7 @@ private fun SettingsCard(state: ThemeUiState, viewModel: ThemeViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnimationIntensity.values().forEach { intensity ->
                     FilterChip(
-                        selected = state.preferences.intensity == intensity,
+                        selected = state.preferences.animationIntensity == intensity,
                         onClick = { viewModel.selectIntensity(intensity) },
                         label = { Text(intensity.name.lowercase().replaceFirstChar { it.uppercase() }) },
                     )
@@ -437,4 +434,59 @@ private fun WallpaperLibraryDialog(
                 }
                 state.wallpapers.forEach { wallpaper ->
                     val thumbnail = remember(wallpaper.fileName) {
-  
+                        themeController.loadWallpaperThumbnail(wallpaper.fileName, 96)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.selectWallpaper(wallpaper.id) },
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (thumbnail != null) {
+                            Image(
+                                bitmap = thumbnail.asImageBitmap(),
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                            )
+                        }
+                        Text(wallpaper.fileName)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onImport) { Text("Import") }
+        },
+        dismissButton = {
+            TextButton(onClick = { viewModel.showWallpaperLibrary(false) }) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+private fun PresetCard(state: ThemeUiState, viewModel: ThemeViewModel) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Presets", style = MaterialTheme.typography.titleMedium)
+            if (state.presets.isEmpty()) {
+                Text("No saved presets")
+            } else {
+                state.presets.forEach { preset ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(preset.name, modifier = Modifier.weight(1f))
+                        OutlinedButton(onClick = { viewModel.applyPreset(preset.id) }) { Text("Apply") }
+                        OutlinedButton(onClick = { viewModel.updatePreset(preset.id) }) { Text("Update") }
+                        OutlinedButton(onClick = { viewModel.renamePreset(preset.id) }) { Text("Rename") }
+                        OutlinedButton(onClick = { viewModel.deletePreset(preset.id) }) { Text("Delete") }
+                    }
+                }
+            }
+        }
+    }
+}
+
