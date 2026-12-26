@@ -57,7 +57,7 @@ BOM 2025.09.01, compileSdk 36, minSdk 26.
 - [x] Verify unit tests, Lint and both APKs locally.
 - [x] CI run on the pull request (after push).
 - [x] Emulator UI test on CI (after push).
-- [ ] Branch protection for `main` after the new checks pass on the pull request.
+- [x] Branch protection for `main` configured after the new checks passed on the pull request.
 
 ## 5. Local verification
 
@@ -133,6 +133,6 @@ add Detekt.
 ## 7. Follow-ups outside M0
 
 - Dependabot alerts and security updates are enabled; review and merge the generated security update pull requests.
-- Add branch protection for `main` after the new checks pass on a pull request.
+- Branch protection for `main` is configured: required pull request, required checks (`build`, `ui-tests`, `analyze-kotlin`, `build-and-test`), and no force pushes.
 - Add Macrobenchmark and real-device Galaxy A12 baselines in M8.
 - Start M1 (theme model, repository, validation, Room 6 to 7) only after M0 review.
