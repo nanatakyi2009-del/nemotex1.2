@@ -31,7 +31,7 @@ class ThemeStudioTest {
         }
 
         composeRule.onNodeWithText("Theme Studio").assertIsDisplayed()
-        composeRule.onNodeWithText("Featured").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Featured").onFirst().assertIsDisplayed()
         composeRule.onNodeWithText("Apply").assertIsDisplayed()
         composeRule.onNodeWithText("Cancel").assertIsDisplayed()
         composeRule.onNodeWithText("Reset").assertIsDisplayed()
