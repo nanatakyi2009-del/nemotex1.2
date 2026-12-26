@@ -156,4 +156,96 @@ fun SettingsScreen(
             }
             SettingsItem(stringResource(R.string.settings_notifications), onClick = onOpenNotifications)
             SettingsItem(stringResource(R.string.settings_privacy))
-            Setti
+            SettingsItem(stringResource(R.string.settings_theme_studio), onClick = onOpenTheme)
+            SettingsItem(stringResource(R.string.settings_about))
+            if (user != null) {
+                Spacer(Modifier.height(16.dp))
+                NemoSecondaryButton(
+                    text = stringResource(R.string.action_sign_out),
+                    onClick = onSignOut,
+                    enabled = !signingOut,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        if (state.verifyOpen) {
+            AlertDialog(
+                onDismissRequest = { if (!state.busy) viewModel.dismissVerify() },
+                title = { Text(stringResource(R.string.settings_verify_title)) },
+                text = {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.settings_verify_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (infoRes != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(infoRes),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (errorRes != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(errorRes),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        if (user?.phone != null) {
+                            TextButton(onClick = viewModel::sendCodeBySms, enabled = !state.busy) {
+                                Text(stringResource(R.string.settings_send_code_sms))
+                            }
+                        } else {
+                            Text(
+                                text = stringResource(R.string.settings_verify_no_phone),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        NemoTextField(
+                            value = state.code,
+                            onValueChange = viewModel::onCodeChange,
+                            label = stringResource(R.string.settings_code_label),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Row {
+                        TextButton(onClick = viewModel::sendCode, enabled = !state.busy) {
+                            Text(stringResource(R.string.settings_send_code))
+                        }
+                        TextButton(
+                            onClick = viewModel::verify,
+                            enabled = !state.busy && state.code.isNotBlank(),
+                        ) {
+                            Text(stringResource(R.string.settings_verify_email))
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissVerify, enabled = !state.busy) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsItem(label: String, onClick: (() -> Unit)? = null) {
+    NemoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+    ) {
+        Text(text = label, style = MaterialTheme.typography.titleMedium)
+    }
+}
