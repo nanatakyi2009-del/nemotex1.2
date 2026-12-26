@@ -389,7 +389,7 @@ private fun SettingsCard(state: ThemeUiState, viewModel: ThemeViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnimationIntensity.values().forEach { intensity ->
                     FilterChip(
-                        selected = state.preferences.animationIntensity == intensity,
+                        selected = state.preferences.intensity == intensity,
                         onClick = { viewModel.selectIntensity(intensity) },
                         label = { Text(intensity.name.lowercase().replaceFirstChar { it.uppercase() }) },
                     )
