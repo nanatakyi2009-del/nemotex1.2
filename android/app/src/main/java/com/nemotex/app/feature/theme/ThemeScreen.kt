@@ -185,6 +185,27 @@ fun ThemeScreen(
             },
         )
     }
+
+    if (state.showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::closeRenameDialog,
+            title = { Text("Rename preset") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = state.renamePresetName,
+                    onValueChange = viewModel::onRenamePresetNameChange,
+                    label = { Text("Preset name") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmRename) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::closeRenameDialog) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -219,10 +240,10 @@ private fun ThemeGrid(
     }
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
-        modifier = Modifier.height(320.dp),
+        modifier = Modifier.height(360.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        userScrollEnabled = false,
+        userScrollEnabled = true,
     ) {
         items(themes, key = { it.id }) { theme ->
             ThemeCard(
@@ -301,14 +322,50 @@ private fun AppScreenPreview(
     Surface(
         color = tokens.background,
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().height(120.dp),
+        modifier = Modifier.fillMaxWidth().height(180.dp),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(color = tokens.surface, shape = RoundedCornerShape(12.dp)) {
-                Text("Chat list", color = tokens.onSurface, modifier = Modifier.padding(8.dp))
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Chats", color = tokens.onBackground, style = MaterialTheme.typography.titleSmall)
+            Surface(color = tokens.surface, shape = RoundedCornerShape(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(tokens.primary),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Alice", color = tokens.onSurface, style = MaterialTheme.typography.bodyMedium)
+                        Text("Hey there", color = tokens.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
-            Surface(color = tokens.primaryContainer, shape = RoundedCornerShape(12.dp)) {
-                Text("Hello", color = tokens.onPrimaryContainer, modifier = Modifier.padding(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(color = tokens.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
+                    Text("Hi!", color = tokens.onSurfaceVariant, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                }
+                Surface(color = tokens.primary, shape = RoundedCornerShape(12.dp)) {
+                    Text("Hello", color = tokens.onPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                }
+            }
+            Surface(color = tokens.surface, shape = RoundedCornerShape(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Notifications", color = tokens.onSurface, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(tokens.primary),
+                    )
+                }
             }
         }
     }
@@ -439,6 +496,7 @@ private fun PresetCard(state: ThemeUiState, viewModel: ThemeViewModel) {
                 ) {
                     Text(preset.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = { viewModel.applyPreset(preset.id) }) { Text("Apply") }
+                    TextButton(onClick = { viewModel.showRenameDialog(preset.id) }) { Text("Rename") }
                     TextButton(onClick = { viewModel.updateSelectedPreset() }) { Text("Update") }
                     TextButton(onClick = { viewModel.deletePreset(preset.id) }) { Text("Delete") }
                 }
