@@ -2,7 +2,10 @@ package com.nemotex.app.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.nemotex.app.data.theme.ThemeController
 import com.nemotex.app.data.theme.ThemePreferencesStore
@@ -32,8 +35,8 @@ class ThemeStudioTest {
 
         composeRule.onNodeWithText("Theme Studio").assertIsDisplayed()
         composeRule.onAllNodesWithText("Featured").onFirst().assertIsDisplayed()
-        composeRule.onNodeWithText("Apply").assertIsDisplayed()
-        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
-        composeRule.onNodeWithText("Reset").assertIsDisplayed()
+        composeRule.onNodeWithText("Apply").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Reset").performScrollTo().assertIsDisplayed()
     }
 }
