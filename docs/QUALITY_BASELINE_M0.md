@@ -83,13 +83,13 @@ no emulator. The new `ui-tests` job runs it on GitHub Actions.
 ## 5a. Pull request verification
 
 PR #3: https://github.com/nanatakyi2009-del/nemotex1.2/pull/3
-Head commit: `e634a70f6b0f3d563e05fc219ef37252635c833f`
+Head commit: `8393a850f2bca33176754c4a0d4154ad9103e244`
 
 | Check | Run / job | Result |
 | --- | --- | --- |
-| Android CI `build` | run 51948082209, job 160613494968 | Success (unit tests, Lint, APKs) |
-| Android CI `ui-tests` | run 51948082209, job 160615406901 | Success (Compose smoke test on Android API 30 emulator) |
-| CodeQL `analyze-kotlin` | run 51948082311, job 160613495441 | Success (no new alerts in changed code) |
+| Android CI `build` | run 51952405260, job 160627011406 | Success (unit tests, Lint, APKs) |
+| Android CI `ui-tests` | run 51952405260, job 160628045669 | Success (Compose smoke test on Android API 30 emulator) |
+| CodeQL `analyze-kotlin` | run 51952405256, job 160627011139 | Success (no new alerts in changed code) |
 
 All PR checks for the M0 head commit passed.
 
