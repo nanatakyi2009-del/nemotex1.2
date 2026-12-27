@@ -1,6 +1,9 @@
 package com.nemotex.app.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -137,7 +140,7 @@ class ThemeStudioTest {
         composeRule.onNodeWithText(
             "This preset includes a personal wallpaper image. Sharing or exporting it will include that image. Continue?",
         ).assertIsDisplayed()
-        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
         composeRule.onNodeWithText("Privacy warning").assertDoesNotExist()
     }
 }
