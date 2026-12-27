@@ -108,6 +108,17 @@
     <string name="chat_delete_title">Delete message</string>
     <string name="chat_delete_confirm">Delete this message for everyone?</string>
     <string name="notification_channel_messages">Messages</string>
+    <string name="notification_channel_messages_desc">New message alerts. Content on the lock screen stays private.</string>
+    <string name="notification_channel_calls">Calls</string>
+    <string name="notification_channel_calls_desc">Incoming voice and video call alerts.</string>
+    <string name="notification_permission_title">Turn on notifications</string>
+    <string name="notification_permission_body">Allow NEMOTEX to show notifications so you see new messages. You can change this later in Settings.</string>
+    <string name="notification_permission_allow">Allow</string>
+    <string name="notification_permission_not_now">Not now</string>
+    <string name="notifications_disabled_title">System notifications are off</string>
+    <string name="notifications_disabled_desc">Android is blocking NEMOTEX notifications. Allow them in system settings to get alerts for new messages.</string>
+    <string name="notifications_allow_button">Allow notifications</string>
+    <string name="notifications_open_settings">Open system settings</string>
     <string name="settings_edit_profile">Edit profile</string>
     <string name="settings_devices">Devices</string>
     <string name="settings_email_verified">Email verified</string>

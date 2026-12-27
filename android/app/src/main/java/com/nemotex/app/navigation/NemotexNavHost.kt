@@ -37,6 +37,7 @@ import com.nemotex.app.feature.groups.ConversationInfoScreen
 import com.nemotex.app.feature.nearby.NearbyScreen
 import com.nemotex.app.feature.safety.ReportsAppealsScreen
 import com.nemotex.app.feature.settings.DevicesScreen
+import com.nemotex.app.feature.settings.NotificationPermissionPrompt
 import com.nemotex.app.feature.settings.NotificationsScreen
 import com.nemotex.app.feature.settings.ProfileEditScreen
 import com.nemotex.app.feature.settings.SettingsScreen
@@ -82,6 +83,8 @@ fun NemotexNavHost(
     onDeviceAssistant: OnDeviceAssistant,
     safetyRepository: SafetyRepository,
     themeController: ThemeController,
+    pendingConversationId: String? = null,
+    onPendingConversationHandled: () -> Unit = {},
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
 ) {
@@ -102,10 +105,35 @@ fun NemotexNavHost(
         }
     }
 
+    LaunchedEffect(authState, pendingConversationId) {
+        val pending = pendingConversationId
+        if (authState is AuthState.SignedIn && pending != null) {
+            val currentEntry = navController.currentBackStackEntry
+            val route = currentEntry?.destination?.route
+            val alreadyOpen = currentEntry != null &&
+                route == NemotexRoutes.CHAT &&
+                currentEntry.arguments?.getString("conversationId") == pending
+            if (!alreadyOpen) {
+                if (route != NemotexRoutes.CHATS) {
+                    navController.navigate(NemotexRoutes.CHATS) {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
+                navController.navigate(NemotexRoutes.chat(pending)) {
+                    launchSingleTop = true
+                }
+            }
+            onPendingConversationHandled()
+        }
+    }
+
     LaunchedEffect(authState) {
         val route = navController.currentBackStackEntry?.destination?.route
         when (authState) {
-            is AuthState.SignedIn -> if (route != NemotexRoutes.CHATS) {
+            is AuthState.SignedIn -> if (
+                route != NemotexRoutes.CHATS && pendingConversationId == null
+            ) {
                 navController.navigate(NemotexRoutes.CHATS) {
                     popUpTo(0) { inclusive = true }
                     launchSingleTop = true
@@ -135,6 +163,8 @@ fun NemotexNavHost(
             AuthState.Loading -> Unit
         }
     }
+
+    NotificationPermissionPrompt(visible = authState is AuthState.SignedIn)
 
     NavHost(
         navController = navController,
