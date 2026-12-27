@@ -258,6 +258,12 @@ fun ThemeScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Name: ${preview.presetName}")
                         Text("Base theme: ${preview.baseThemeName}")
+                        if (preview.baseThemeFallback) {
+                            Text(
+                                "The original base theme \"${preview.originalBaseThemeId}\" is not available. The default theme ${preview.baseThemeName} will be used.",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                         Text("Mode: ${preview.mode.name.lowercase().replaceFirstChar { it.uppercase() }}")
                         Text("Animation: ${preview.animationIntensity.name.lowercase().replaceFirstChar { it.uppercase() }}")
                         if (preview.hasWallpaper) {
@@ -326,4 +332,3 @@ fun ThemeScreen(
         )
     }
 }
-
