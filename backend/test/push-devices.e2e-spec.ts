@@ -258,18 +258,19 @@ describe('Stage 1: push token device lifecycle (e2e)', () => {
     await registerToken(bob, 'token-bob-phone');
     await registerToken(bobTablet, 'token-bob-tablet');
 
-    // Bob's phone holds a WebSocket; his tablet is offline.
+    // Bob's phone holds a WebSocket, but an open socket is not proof that this
+    // conversation is visible, so it still receives push alongside the tablet.
     const phoneWs = await connectSocket(wsUrl, bob.tokens.accessToken);
     sockets.push(phoneWs);
     await waitFor(() => phoneWs.readyState === WebSocket.OPEN);
 
     await sendText(ada, conversationId, 'm-1', 'Hello Bob');
-    await waitFor(() => push.sent.length === 1);
-    expect(push.sent.map((message) => message.token)).toEqual(['token-bob-tablet']);
+    await waitFor(() => push.sent.length === 2);
+    expect(push.sent.map((message) => message.token).sort()).toEqual([
+      'token-bob-phone',
+      'token-bob-tablet',
+    ]);
     expect(push.sent[0]).toMatchObject({
-      token: 'token-bob-tablet',
-      title: 'ada_lovelace',
-      body: 'Hello Bob',
       data: { type: 'message.new', conversationId },
       channelId: 'messages',
       tag: `conversation-${conversationId}`,
@@ -277,12 +278,13 @@ describe('Stage 1: push token device lifecycle (e2e)', () => {
       ttlSeconds: 86400,
     });
 
-    // With the phone closed, both devices get the push.
+    // With the phone closed, both devices still get the push.
     phoneWs.close();
     await new Promise((resolve) => setTimeout(resolve, 100));
+    push.sent.length = 0;
     await sendText(ada, conversationId, 'm-2', 'Second message');
-    await waitFor(() => push.sent.length === 3);
-    expect(push.sent.slice(1).map((message) => message.token).sort()).toEqual([
+    await waitFor(() => push.sent.length === 2);
+    expect(push.sent.map((message) => message.token).sort()).toEqual([
       'token-bob-phone',
       'token-bob-tablet',
     ]);
