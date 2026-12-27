@@ -31,13 +31,17 @@ object ThemeTestSupport {
         wallpaper: ByteArray? = VALID_WEBP,
         mode: ThemeMode = ThemeMode.DARK,
         animation: AnimationIntensity = AnimationIntensity.LOW,
+        baseThemeId: String = "fantasy",
     ): ThemeImportPreview {
         val hasWallpaper = wallpaper != null
+        val catalogBase = ThemeCatalog.byId(baseThemeId)
+        val baseThemeFallback = catalogBase == null
+        val baseDefinition = catalogBase ?: ThemeCatalog.default()
         val manifest = ThemeExportManifest(
             formatVersion = 1,
             preset = ThemeExportPreset(
                 name = name,
-                baseThemeId = "fantasy",
+                baseThemeId = baseThemeId,
                 mode = mode,
                 animationIntensity = animation,
             ),
@@ -49,8 +53,10 @@ object ThemeTestSupport {
         )
         return ThemeImportPreview(
             presetName = name,
-            baseThemeId = "fantasy",
-            baseThemeName = "Fantasy",
+            baseThemeId = baseDefinition.id,
+            baseThemeName = baseDefinition.name,
+            originalBaseThemeId = baseThemeId,
+            baseThemeFallback = baseThemeFallback,
             mode = mode,
             animationIntensity = animation,
             hasWallpaper = hasWallpaper,

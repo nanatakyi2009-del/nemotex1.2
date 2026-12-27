@@ -22,6 +22,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.util.UUID
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -109,6 +111,11 @@ class ThemeImportTransactionTest {
     private fun isValidUuid(value: String): Boolean =
         runCatching { UUID.fromString(value) }.isSuccess
 
+    private fun exportTempFiles(context: Context): List<File> {
+        val dir = File(context.cacheDir, "themes")
+        return dir.listFiles()?.filter { it.name.startsWith("export-") } ?: emptyList()
+    }
+
     @Test
     fun newImportCreatesPresetAndWallpaperWithNewUuids() = runThemeTest { env ->
         val preview = ThemeTestSupport.previewFor(name = "Fresh Theme")
@@ -142,6 +149,30 @@ class ThemeImportTransactionTest {
         // Persisted to the store.
         assertEquals(created, env.store.loadPresets().single())
         assertEquals(asset, env.store.loadWallpapers().single())
+    }
+
+    @Test
+    fun importWithUnknownBaseThemeUsesDefaultAndPreservesPresetFields() = runThemeTest { env ->
+        val preview = ThemeTestSupport.previewFor(
+            name = "Future Preset",
+            mode = ThemeMode.LIGHT,
+            animation = AnimationIntensity.OFF,
+            baseThemeId = "does-not-exist",
+        )
+        assertTrue(preview.baseThemeFallback)
+        assertEquals(DEFAULT_THEME_ID, preview.baseThemeId)
+        env.viewModel.presentImportPreview(preview)
+        env.viewModel.confirmImport(ThemeImportResolution.OVERWRITE)
+        advanceUntilIdle()
+
+        val state = env.viewModel.state.value
+        assertNull(state.importError)
+        val created = state.presets.single()
+        assertEquals(DEFAULT_THEME_ID, created.baseThemeId)
+        assertEquals("Future Preset", created.name)
+        assertEquals(ThemeMode.LIGHT, created.mode)
+        assertEquals(AnimationIntensity.OFF, created.animationIntensity)
+        assertEquals(DEFAULT_THEME_ID, env.store.loadPresets().single().baseThemeId)
     }
 
     @Test
@@ -506,6 +537,65 @@ class ThemeImportTransactionTest {
         assertNotNull(shareFile)
         val parsed = ThemeImporter(env.context).parse(shareFile!!.inputStream())
         assertTrue(parsed is ThemeImportResult.Preview)
+    }
+
+    @Test
+    fun exportToNullOutputStreamFailsAndCleansUpTempFile() = runThemeTest(
+        seed = { controller ->
+            controller.savePresets(listOf(preset("preset-1", "No Image")))
+        },
+    ) { env ->
+        env.viewModel.exportStreamOpener = { null }
+        env.viewModel.exportToUri(android.net.Uri.parse("content://test/export"), "preset-1")
+        advanceUntilIdle()
+
+        val state = env.viewModel.state.value
+        assertEquals("Export failed", state.message)
+        assertFalse(state.importInProgress)
+        assertNull(state.pendingExportPresetId)
+        assertTrue(exportTempFiles(env.context).isEmpty())
+    }
+
+    @Test
+    fun exportReportsFailureWhenCloseFailsAndCleansUpTempFile() = runThemeTest(
+        seed = { controller ->
+            controller.savePresets(listOf(preset("preset-1", "No Image")))
+        },
+    ) { env ->
+        env.viewModel.exportStreamOpener = {
+            object : OutputStream() {
+                override fun write(b: Int) {}
+                override fun close() {
+                    throw IOException("close failed")
+                }
+            }
+        }
+        env.viewModel.exportToUri(android.net.Uri.parse("content://test/export"), "preset-1")
+        advanceUntilIdle()
+
+        val state = env.viewModel.state.value
+        assertEquals("Export failed", state.message)
+        assertNull(state.pendingExportPresetId)
+        assertTrue(exportTempFiles(env.context).isEmpty())
+    }
+
+    @Test
+    fun exportToUriWritesCompletePackageAndCleansUpTempFile() = runThemeTest(
+        seed = { controller ->
+            controller.savePresets(listOf(preset("preset-1", "No Image")))
+        },
+    ) { env ->
+        val outFile = File(env.context.cacheDir, "export-target.nemotextheme")
+        env.viewModel.exportStreamOpener = { outFile.outputStream() }
+        env.viewModel.exportToUri(android.net.Uri.parse("content://test/export"), "preset-1")
+        advanceUntilIdle()
+
+        val state = env.viewModel.state.value
+        assertEquals("Theme exported", state.message)
+        assertTrue(outFile.isFile)
+        assertTrue(ThemeImporter(env.context).parse(outFile.inputStream()) is ThemeImportResult.Preview)
+        assertTrue(exportTempFiles(env.context).isEmpty())
+        outFile.delete()
     }
 
     @Test

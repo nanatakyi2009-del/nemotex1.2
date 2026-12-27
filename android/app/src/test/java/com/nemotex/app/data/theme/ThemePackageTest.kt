@@ -61,6 +61,9 @@ class ThemePackageTest {
         val preview = (result as ThemeImportResult.Preview).preview
         assertEquals("Round Trip", preview.presetName)
         assertEquals("fantasy", preview.baseThemeId)
+        assertEquals("Fantasy", preview.baseThemeName)
+        assertEquals("fantasy", preview.originalBaseThemeId)
+        assertFalse(preview.baseThemeFallback)
         assertEquals(ThemeMode.DARK, preview.mode)
         assertEquals(AnimationIntensity.LOW, preview.animationIntensity)
         assertFalse(preview.hasWallpaper)
@@ -233,14 +236,6 @@ class ThemePackageTest {
     }
 
     @Test
-    fun unknownBaseThemeIsRejected() {
-        val manifest = ThemeTestSupport.manifestJson(baseThemeId = "does-not-exist").toByteArray()
-        val bytes = ThemeTestSupport.rawZip(ThemeTestSupport.RawEntry("manifest.json", manifest))
-        val result = parse(bytes)
-        assertTrue(result is ThemeImportResult.Error)
-    }
-
-    @Test
     fun blankPresetNameIsRejected() {
         val manifest = ThemeTestSupport.manifestJson(name = "   ").toByteArray()
         val bytes = ThemeTestSupport.rawZip(ThemeTestSupport.RawEntry("manifest.json", manifest))
@@ -255,6 +250,48 @@ class ThemePackageTest {
         )
         val result = parse(bytes)
         assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun knownBaseThemeIsPreserved() {
+        val manifest = ThemeTestSupport.manifestJson(
+            name = "Known Base",
+            baseThemeId = "cyberpunk",
+            mode = "LIGHT",
+            animation = "OFF",
+        ).toByteArray()
+        val bytes = ThemeTestSupport.rawZip(ThemeTestSupport.RawEntry("manifest.json", manifest))
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Preview)
+        val preview = (result as ThemeImportResult.Preview).preview
+        assertEquals("cyberpunk", preview.baseThemeId)
+        assertEquals("Cyberpunk", preview.baseThemeName)
+        assertEquals("cyberpunk", preview.originalBaseThemeId)
+        assertFalse(preview.baseThemeFallback)
+        assertEquals("Known Base", preview.presetName)
+        assertEquals(ThemeMode.LIGHT, preview.mode)
+        assertEquals(AnimationIntensity.OFF, preview.animationIntensity)
+    }
+
+    @Test
+    fun unknownBaseThemeFallsBackToDefaultAndPreservesFields() {
+        val manifest = ThemeTestSupport.manifestJson(
+            name = "Future Preset",
+            baseThemeId = "does-not-exist",
+            mode = "LIGHT",
+            animation = "OFF",
+        ).toByteArray()
+        val bytes = ThemeTestSupport.rawZip(ThemeTestSupport.RawEntry("manifest.json", manifest))
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Preview)
+        val preview = (result as ThemeImportResult.Preview).preview
+        assertEquals("does-not-exist", preview.originalBaseThemeId)
+        assertTrue(preview.baseThemeFallback)
+        assertEquals(DEFAULT_THEME_ID, preview.baseThemeId)
+        assertEquals("NEMOTEX", preview.baseThemeName)
+        assertEquals("Future Preset", preview.presetName)
+        assertEquals(ThemeMode.LIGHT, preview.mode)
+        assertEquals(AnimationIntensity.OFF, preview.animationIntensity)
     }
 
     @Test
@@ -291,6 +328,7 @@ class ThemePackageTest {
         assertEquals(1, preview.wallpaperHeight)
         assertTrue(preview.wallpaperBytes!!.contentEquals(ThemeTestSupport.VALID_WEBP))
         assertEquals("With Wallpaper", preview.presetName)
+        assertFalse(preview.baseThemeFallback)
         file.delete()
     }
 }
