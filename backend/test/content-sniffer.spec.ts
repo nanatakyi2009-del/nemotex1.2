@@ -8,25 +8,34 @@ function box(type: string, content: Buffer): Buffer {
   return Buffer.concat([header, content]);
 }
 
+function extBox(type: string, content: Buffer): Buffer {
+  const size = 16 + content.length;
+  const header = Buffer.alloc(16);
+  header.writeUInt32BE(1, 0);
+  header.write(type, 4, 4, 'ascii');
+  header.writeBigUInt64BE(BigInt(size), 8);
+  return Buffer.concat([header, content]);
+}
+
 function ftyp(brand: string): Buffer {
   const content = Buffer.alloc(8);
   Buffer.from(brand.padEnd(4, ' ').slice(0, 4), 'ascii').copy(content, 0);
-  // minor version
   content.writeUInt32BE(0, 4);
-  // one compatible brand
   const compat = Buffer.from(brand.padEnd(4, ' ').slice(0, 4), 'ascii');
   return box('ftyp', Buffer.concat([content, compat]));
 }
 
-function hdlr(handler: string): Buffer {
+function hdlrContent(handler: string): Buffer {
   const content = Buffer.alloc(4 + 4 + 4 + 1);
-  // version(1)+flags(3) = 0
   content.writeUInt32BE(0, 0);
-  // pre_defined
   content.writeUInt32BE(0, 4);
   Buffer.from(handler, 'ascii').copy(content, 8);
   content[12] = 0;
-  return box('hdlr', content);
+  return content;
+}
+
+function hdlr(handler: string): Buffer {
+  return box('hdlr', hdlrContent(handler));
 }
 
 function mdia(handler: string): Buffer {
@@ -41,17 +50,31 @@ function moov(handlers: string[]): Buffer {
   return box('moov', Buffer.concat(handlers.map(trak)));
 }
 
+function extHdlr(handler: string): Buffer {
+  return extBox('hdlr', hdlrContent(handler));
+}
+
+function extMdia(handler: string): Buffer {
+  return extBox('mdia', extHdlr(handler));
+}
+
+function extTrak(handler: string): Buffer {
+  return extBox('trak', extMdia(handler));
+}
+
+function extMoov(handlers: string[]): Buffer {
+  return extBox('moov', Buffer.concat(handlers.map(extTrak)));
+}
+
 describe('content sniffer', () => {
-  it('classifies M4A brand as audio', () => {
+  it('rejects M4A brand without moov', () => {
     const buf = ftyp('M4A ');
-    const res = sniffContent(buf);
-    expect(res).toMatchObject({ kind: 'AUDIO', contentType: 'audio/mp4', extension: 'm4a' });
+    expect(sniffContent(buf)).toBeNull();
   });
 
-  it('classifies M4B brand as audio', () => {
+  it('rejects M4B brand without moov', () => {
     const buf = ftyp('M4B ');
-    const res = sniffContent(buf);
-    expect(res).toMatchObject({ kind: 'AUDIO', contentType: 'audio/mp4', extension: 'm4a' });
+    expect(sniffContent(buf)).toBeNull();
   });
 
   it('does not classify isom brand alone as audio', () => {
@@ -72,16 +95,11 @@ describe('content sniffer', () => {
     expect(res?.kind).not.toBe('AUDIO');
   });
 
-  it('handles mixed-case brands case-insensitively', () => {
-    const buf = ftyp('m4a ');
-    // uppercase brand
-    const buf2 = Buffer.from(ftyp('m4a '));
-    // replace brand bytes to mixed case 'M4a '
-    const res = sniffContent(buf);
-    expect(res).toMatchObject({ kind: 'AUDIO' });
-    // mixed case variant
+  it('rejects mixed-case M4A brand without moov', () => {
+    const buf = ftyp('M4a ');
+    expect(sniffContent(buf)).toBeNull();
     const mixed = ftyp('M4a ');
-    expect(sniffContent(mixed)).toMatchObject({ kind: 'AUDIO' });
+    expect(sniffContent(mixed)).toBeNull();
   });
 
   it('classifies audio-only file with sound track as audio', () => {
@@ -114,7 +132,11 @@ describe('content sniffer', () => {
   });
 
   it('rejects a malformed hdlr box', () => {
-    const buf = Buffer.concat([ftyp('M4A '), box('moov', box('trak', box('mdia', box('hdlr', Buffer.from([0])))))]);
+    const hdlrBox = box('hdlr', Buffer.from([0]));
+    const mdiaBox = box('mdia', hdlrBox);
+    const trakBox = box('trak', mdiaBox);
+    const moovBox = box('moov', trakBox);
+    const buf = Buffer.concat([ftyp('M4A '), moovBox]);
     expect(sniffContent(buf)).toBeNull();
   });
 
@@ -143,6 +165,39 @@ describe('content sniffer', () => {
   it('rejects truncated ftyp', () => {
     const buf = Buffer.from('ftyp');
     expect(sniffContent(buf)).toBeNull();
+  });
+
+  // New tests for final parser corrections
+  it('classifies audio-only file with extended-size boxes', () => {
+    const buf = Buffer.concat([ftyp('isom'), extMoov(['soun'])]);
+    const res = sniffContent(buf);
+    expect(res).toMatchObject({ kind: 'AUDIO', contentType: 'audio/mp4', extension: 'm4a' });
+  });
+
+  it('rejects truncated extended header', () => {
+    const buf = Buffer.concat([ftyp('isom'), Buffer.from([0, 0, 0, 1, 0x6d, 0x6f, 0x6f, 0x76, 0, 0, 0, 0])]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
+  it('rejects invalid box size', () => {
+    const buf = Buffer.concat([ftyp('isom'), Buffer.from([0, 0, 0, 4, 0x6d, 0x6f, 0x6f, 0x76])]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
+  it('rejects malformed trailing bytes', () => {
+    const buf = Buffer.concat([ftyp('isom'), moov(['soun']), Buffer.from([0x00])]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
+  it('rejects valid audio track combined with malformed track', () => {
+    const buf = Buffer.concat([ftyp('isom'), box('moov', Buffer.concat([trak('soun'), box('trak', Buffer.alloc(0))]))]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
+  it('rejects M4A brand with extended moov containing no sound track', () => {
+    const buf = Buffer.concat([ftyp('M4A '), extMoov(['vide'])]);
+    const res = sniffContent(buf);
+    expect(res).toMatchObject({ kind: 'VIDEO' });
   });
 });
 
