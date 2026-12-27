@@ -734,6 +734,11 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
         _state.update { it.copy(pendingShareUri = null) }
     }
 
+    /** Test seam: opens the output stream for an export URI. */
+    internal var exportStreamOpener: (Uri) -> java.io.OutputStream? = { uri ->
+        controller.context.contentResolver.openOutputStream(uri)
+    }
+
     fun exportToUri(uri: Uri, presetId: String) {
         viewModelScope.launch {
             _state.update { it.copy(importInProgress = true) }
@@ -746,20 +751,17 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
                 val exporter = ThemeExporter(controller.context)
                 val dir = java.io.File(controller.context.cacheDir, "themes").also { it.mkdirs() }
                 val temp = java.io.File(dir, "export-${UUID.randomUUID()}.nemotextheme")
-                val exportResult = exporter.export(preset, wallpaper, includeWallpaper, temp)
-                if (exportResult.isFailure) {
-                    temp.delete()
-                    return@withContext false
+                try {
+                    val exportResult = exporter.export(preset, wallpaper, includeWallpaper, temp)
+                    if (exportResult.isFailure) {
+                        false
+                    } else {
+                        copyExportToStream(temp, uri)
+                    }
+                } finally {
+                    // The temporary package is never kept, whatever the outcome.
+                    runCatching { temp.delete() }
                 }
-                val copied = runCatching {
-                    controller.context.contentResolver.openOutputStream(uri)?.use { out ->
-                        temp.inputStream().use { input -> input.copyTo(out) }
-                    } ?: false
-                    temp.delete()
-                    true
-                }.getOrDefault(false)
-                if (!copied) temp.delete()
-                copied
             }
             _state.update {
                 it.copy(
@@ -768,6 +770,21 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
                     message = if (ok) "Theme exported" else "Export failed",
                 )
             }
+        }
+    }
+
+    private fun copyExportToStream(temp: File, uri: Uri): Boolean {
+        val out = runCatching { exportStreamOpener(uri) }.getOrNull() ?: return false
+        return try {
+            // `use` closes the stream and throws if the close fails, so success
+            // is reported only after a complete write and a clean close.
+            out.use { stream ->
+                temp.inputStream().use { input -> input.copyTo(stream) }
+                stream.flush()
+            }
+            true
+        } catch (error: Throwable) {
+            false
         }
     }
 
