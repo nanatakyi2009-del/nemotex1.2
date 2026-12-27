@@ -58,9 +58,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nemotex.app.R
@@ -70,6 +73,8 @@ import com.nemotex.app.data.chat.ChatRepository
 import com.nemotex.app.data.local.MessageEntity
 import com.nemotex.app.data.local.MessageStatus
 import com.nemotex.app.data.safety.SafetyRepository
+import com.nemotex.app.push.ConversationVisibility
+import com.nemotex.app.push.FirebasePush
 import com.nemotex.app.ui.components.NemoErrorState
 import com.nemotex.app.ui.components.NemoLoadingState
 import com.nemotex.app.ui.components.NemoScreen
@@ -102,7 +107,30 @@ fun ChatScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    // A visible chat suppresses its notification and clears an old one.
+    DisposableEffect(lifecycleOwner, conversationId) {
+        val show = {
+            ConversationVisibility.onConversationVisible(conversationId)
+            FirebasePush.cancelConversation(context, conversationId)
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> show()
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY ->
+                    ConversationVisibility.onConversationHidden(conversationId)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) show()
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            ConversationVisibility.onConversationHidden(conversationId)
+        }
+    }
     var actionMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var editingMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var editText by remember { mutableStateOf("") }
