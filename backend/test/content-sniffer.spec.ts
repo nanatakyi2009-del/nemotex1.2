@@ -102,6 +102,12 @@ describe('content sniffer', () => {
     expect(res).toMatchObject({ kind: 'VIDEO' });
   });
 
+  it('does not let M4A brand override a video track', () => {
+    const buf = Buffer.concat([ftyp('M4A '), moov(['vide'])]);
+    const res = sniffContent(buf);
+    expect(res).toMatchObject({ kind: 'VIDEO' });
+  });
+
   it('rejects malformed file', () => {
     const buf = Buffer.from([0x00, 0x00, 0x00]);
     expect(sniffContent(buf)).toBeNull();

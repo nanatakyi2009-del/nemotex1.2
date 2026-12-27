@@ -174,11 +174,9 @@ export function sniffContent(buffer: Buffer): SniffedMedia | null {
   // MP4 box analysis
   if (ascii(buffer, 4, 8) === 'ftyp') {
     const brand = ascii(buffer, 8, 12).trim().toLowerCase();
-    // Known audio-specific brands: m4a, m4b
-    if (brand.startsWith('m4a') || brand.startsWith('m4b')) {
-      return { kind: 'AUDIO', contentType: 'audio/mp4', extension: 'm4a' };
-    }
-    // For other brands (isom, mp42, mp41, etc.), inspect moov boxes/tracks
+    const isAudioBrand = brand.startsWith('m4a') || brand.startsWith('m4b');
+    // For all brands, inspect moov boxes/tracks when present so a video track
+    // is never overridden by an audio-oriented brand.
     const boxes = collectBoxes(buffer);
     const moov = boxes.find(b => b.type === 'moov');
     if (moov) {
@@ -187,11 +185,15 @@ export function sniffContent(buffer: Buffer): SniffedMedia | null {
       if (hasVideo) {
         return { kind: 'VIDEO', contentType: 'video/mp4', extension: 'mp4' };
       }
-      if (hasAudio && !hasVideo) {
+      if (hasAudio || isAudioBrand) {
         return { kind: 'AUDIO', contentType: 'audio/mp4', extension: 'm4a' };
       }
       // Ambiguous or unknown -> reject safely
       return null;
+    }
+    // No moov box: rely on brand only for known audio brands.
+    if (isAudioBrand) {
+      return { kind: 'AUDIO', contentType: 'audio/mp4', extension: 'm4a' };
     }
     // Generic brand but no moov box found -> reject ambiguous rather than assume video
     return null;
