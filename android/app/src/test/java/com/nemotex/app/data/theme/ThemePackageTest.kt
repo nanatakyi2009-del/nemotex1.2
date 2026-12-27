@@ -2,6 +2,7 @@ package com.nemotex.app.data.theme
 
 import android.content.Context
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -9,6 +10,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -18,6 +20,23 @@ import java.util.zip.ZipOutputStream
 @Config(sdk = [34])
 class ThemePackageTest {
     private val context: Context = RuntimeEnvironment.getApplication()
+
+    private fun zipFile(name: String, build: (ZipOutputStream) -> Unit): File {
+        val dir = File(context.cacheDir, "themes").apply { mkdirs() }
+        val file = File(dir, name)
+        ZipOutputStream(file.outputStream()).use { zos -> build(zos) }
+        return file
+    }
+
+    private fun writeEntry(zos: ZipOutputStream, name: String, bytes: ByteArray) {
+        val entry = ZipEntry(name)
+        zos.putNextEntry(entry)
+        zos.write(bytes)
+        zos.closeEntry()
+    }
+
+    private fun parse(bytes: ByteArray): ThemeImportResult =
+        ThemeImporter(context).parse(ByteArrayInputStream(bytes))
 
     @Test
     fun validRoundTripProducesPreview() {
@@ -44,27 +63,20 @@ class ThemePackageTest {
         assertEquals("fantasy", preview.baseThemeId)
         assertEquals(ThemeMode.DARK, preview.mode)
         assertEquals(AnimationIntensity.LOW, preview.animationIntensity)
+        assertFalse(preview.hasWallpaper)
         file.delete()
     }
 
     @Test
     fun malformedJsonIsRejected() {
-        val bytes = "not a zip".toByteArray()
-        val importer = ThemeImporter(context)
-        val result = importer.parse(ByteArrayInputStream(bytes))
+        val result = parse("not a zip".toByteArray())
         assertTrue(result is ThemeImportResult.Error)
     }
 
     @Test
     fun invalidVersionIsRejected() {
-        val dir = File(context.cacheDir, "themes").apply { mkdirs() }
-        val file = File(dir, "v.nemotextheme")
-        ZipOutputStream(file.outputStream()).use { zos ->
-            val manifest = """{"formatVersion":2,"preset":{"name":"X","baseThemeId":"fantasy","mode":"SYSTEM","animationIntensity":"MEDIUM"}}"""
-            val e = ZipEntry("manifest.json")
-            zos.putNextEntry(e)
-            zos.write(manifest.toByteArray())
-            zos.closeEntry()
+        val file = zipFile("v.nemotextheme") { zos ->
+            writeEntry(zos, "manifest.json", ThemeTestSupport.manifestJson(formatVersion = 2).toByteArray())
         }
         val result = ThemeImporter(context).parse(file.inputStream())
         assertTrue(result is ThemeImportResult.Error)
@@ -73,13 +85,8 @@ class ThemePackageTest {
 
     @Test
     fun pathTraversalIsRejected() {
-        val dir = File(context.cacheDir, "themes").apply { mkdirs() }
-        val file = File(dir, "pt.nemotextheme")
-        ZipOutputStream(file.outputStream()).use { zos ->
-            val e = ZipEntry("../evil.txt")
-            zos.putNextEntry(e)
-            zos.write("x".toByteArray())
-            zos.closeEntry()
+        val file = zipFile("pt.nemotextheme") { zos ->
+            writeEntry(zos, "../evil.txt", "x".toByteArray())
         }
         val result = ThemeImporter(context).parse(file.inputStream())
         assertTrue(result is ThemeImportResult.Error)
@@ -88,18 +95,9 @@ class ThemePackageTest {
 
     @Test
     fun unexpectedEntryIsRejected() {
-        val dir = File(context.cacheDir, "themes").apply { mkdirs() }
-        val file = File(dir, "extra.nemotextheme")
-        ZipOutputStream(file.outputStream()).use { zos ->
-            val manifest = """{"formatVersion":1,"preset":{"name":"X","baseThemeId":"fantasy","mode":"SYSTEM","animationIntensity":"MEDIUM"}}"""
-            var e = ZipEntry("manifest.json")
-            zos.putNextEntry(e)
-            zos.write(manifest.toByteArray())
-            zos.closeEntry()
-            e = ZipEntry("extra.txt")
-            zos.putNextEntry(e)
-            zos.write("x".toByteArray())
-            zos.closeEntry()
+        val file = zipFile("extra.nemotextheme") { zos ->
+            writeEntry(zos, "manifest.json", ThemeTestSupport.manifestJson().toByteArray())
+            writeEntry(zos, "extra.txt", "x".toByteArray())
         }
         val result = ThemeImporter(context).parse(file.inputStream())
         assertTrue(result is ThemeImportResult.Error)
@@ -108,18 +106,22 @@ class ThemePackageTest {
 
     @Test
     fun invalidWebpIsRejected() {
-        val dir = File(context.cacheDir, "themes").apply { mkdirs() }
-        val file = File(dir, "badwebp.nemotextheme")
-        ZipOutputStream(file.outputStream()).use { zos ->
-            val manifest = """{"formatVersion":1,"preset":{"name":"X","baseThemeId":"fantasy","mode":"SYSTEM","animationIntensity":"MEDIUM"},"wallpaper":{"fileName":"w.webp","format":"webp","width":10,"height":10}}"""
-            var e = ZipEntry("manifest.json")
-            zos.putNextEntry(e)
-            zos.write(manifest.toByteArray())
-            zos.closeEntry()
-            e = ZipEntry("wallpaper.webp")
-            zos.putNextEntry(e)
-            zos.write("not an image".toByteArray())
-            zos.closeEntry()
+        val file = zipFile("badwebp.nemotextheme") { zos ->
+            writeEntry(zos, "manifest.json", ThemeTestSupport.manifestJson(withWallpaper = true).toByteArray())
+            writeEntry(zos, "wallpaper.webp", "not an image".toByteArray())
+        }
+        val result = ThemeImporter(context).parse(file.inputStream())
+        assertTrue(result is ThemeImportResult.Error)
+        file.delete()
+    }
+
+    @Test
+    fun fakeWebpWithRiffMagicIsRejected() {
+        val fake = "RIFF".toByteArray() + ByteArray(4) { 0x40 } +
+            "WEBP".toByteArray() + "VP8 ".toByteArray() + ByteArray(4) { 0x01 }
+        val file = zipFile("fakewebp.nemotextheme") { zos ->
+            writeEntry(zos, "manifest.json", ThemeTestSupport.manifestJson(withWallpaper = true).toByteArray())
+            writeEntry(zos, "wallpaper.webp", fake)
         }
         val result = ThemeImporter(context).parse(file.inputStream())
         assertTrue(result is ThemeImportResult.Error)
@@ -128,13 +130,8 @@ class ThemePackageTest {
 
     @Test
     fun missingManifestIsRejected() {
-        val dir = File(context.cacheDir, "themes").apply { mkdirs() }
-        val file = File(dir, "nomanifest.nemotextheme")
-        ZipOutputStream(file.outputStream()).use { zos ->
-            val e = ZipEntry("wallpaper.webp")
-            zos.putNextEntry(e)
-            zos.write(ByteArray(12))
-            zos.closeEntry()
+        val file = zipFile("nomanifest.nemotextheme") { zos ->
+            writeEntry(zos, "wallpaper.webp", ByteArray(12))
         }
         val result = ThemeImporter(context).parse(file.inputStream())
         assertTrue(result is ThemeImportResult.Error)
@@ -147,5 +144,153 @@ class ThemePackageTest {
         val big = ByteArray(6 * 1024 * 1024)
         val result = importer.parse(ByteArrayInputStream(big))
         assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun decompressionBombIsRejectedWhileStreaming() {
+        val manifest = ThemeTestSupport.manifestJson().toByteArray()
+        val bomb = ByteArray(4 * 1024 * 1024)
+        var zipBytes = ByteArray(0)
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            writeEntry(zos, "manifest.json", manifest)
+            writeEntry(zos, "bomb.bin", bomb)
+        }
+        zipBytes = out.toByteArray()
+        // The compressed package is small, but the uncompressed entry exceeds the limit.
+        assertTrue(zipBytes.size < ThemeImporter.MAX_PACKAGE_BYTES)
+        val result = parse(zipBytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun duplicateZipEntriesAreRejected() {
+        val manifest = ThemeTestSupport.manifestJson().toByteArray()
+        val bytes = ThemeTestSupport.rawZip(
+            ThemeTestSupport.RawEntry("manifest.json", manifest),
+            ThemeTestSupport.RawEntry("manifest.json", manifest),
+        )
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun corruptedCrcIsRejected() {
+        val manifest = ThemeTestSupport.manifestJson().toByteArray()
+        val bytes = ThemeTestSupport.rawZip(
+            ThemeTestSupport.RawEntry("manifest.json", manifest, crcOverride = 0xDEADBEEF),
+        )
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun encryptedArchiveIsRejected() {
+        val manifest = ThemeTestSupport.manifestJson().toByteArray()
+        val bytes = ThemeTestSupport.rawZip(
+            ThemeTestSupport.RawEntry("manifest.json", manifest, flags = 0x1),
+        )
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun unsupportedCompressionMethodIsRejected() {
+        val manifest = ThemeTestSupport.manifestJson().toByteArray()
+        val bytes = ThemeTestSupport.rawZip(
+            ThemeTestSupport.RawEntry("manifest.json", manifest, method = 12),
+        )
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun truncatedArchiveIsRejected() {
+        val manifest = ThemeTestSupport.manifestJson().toByteArray()
+        val valid = ThemeTestSupport.rawZip(ThemeTestSupport.RawEntry("manifest.json", manifest))
+        val truncated = valid.copyOf(valid.size / 2)
+        val result = parse(truncated)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun missingWallpaperFileIsRejected() {
+        val manifest = ThemeTestSupport.manifestJson(withWallpaper = true).toByteArray()
+        val bytes = ThemeTestSupport.rawZip(ThemeTestSupport.RawEntry("manifest.json", manifest))
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun undeclaredWallpaperEntryIsRejected() {
+        val manifest = ThemeTestSupport.manifestJson(withWallpaper = false).toByteArray()
+        val bytes = ThemeTestSupport.rawZip(
+            ThemeTestSupport.RawEntry("manifest.json", manifest),
+            ThemeTestSupport.RawEntry("wallpaper.webp", ThemeTestSupport.VALID_WEBP),
+        )
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun unknownBaseThemeIsRejected() {
+        val manifest = ThemeTestSupport.manifestJson(baseThemeId = "does-not-exist").toByteArray()
+        val bytes = ThemeTestSupport.rawZip(ThemeTestSupport.RawEntry("manifest.json", manifest))
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun blankPresetNameIsRejected() {
+        val manifest = ThemeTestSupport.manifestJson(name = "   ").toByteArray()
+        val bytes = ThemeTestSupport.rawZip(ThemeTestSupport.RawEntry("manifest.json", manifest))
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun invalidJsonInsideZipIsRejected() {
+        val bytes = ThemeTestSupport.rawZip(
+            ThemeTestSupport.RawEntry("manifest.json", "{not json".toByteArray()),
+        )
+        val result = parse(bytes)
+        assertTrue(result is ThemeImportResult.Error)
+    }
+
+    @Test
+    fun wallpaperRoundTripKeepsBytesAndDimensions() {
+        val context = RuntimeEnvironment.getApplication()
+        val dir = File(context.filesDir, "themes/wallpapers").apply { mkdirs() }
+        val wallpaperId = UUID.randomUUID().toString()
+        val wallpaper = WallpaperAsset(
+            id = wallpaperId,
+            fileName = "$wallpaperId.webp",
+            format = "webp",
+            width = 1,
+            height = 1,
+        )
+        File(dir, wallpaper.fileName).writeBytes(ThemeTestSupport.VALID_WEBP)
+        val preset = CustomThemePreset(
+            id = UUID.randomUUID().toString(),
+            name = "With Wallpaper",
+            baseThemeId = "cyberpunk",
+            mode = ThemeMode.LIGHT,
+            animationIntensity = AnimationIntensity.OFF,
+            wallpaperId = wallpaperId,
+            createdAt = 3L,
+            updatedAt = 4L,
+        )
+        val file = File(File(context.cacheDir, "themes").apply { mkdirs() }, "wp.nemotextheme")
+        assertTrue(ThemeExporter(context).export(preset, wallpaper, true, file).isSuccess)
+
+        val result = ThemeImporter(context).parse(file.inputStream())
+        assertTrue(result is ThemeImportResult.Preview)
+        val preview = (result as ThemeImportResult.Preview).preview
+        assertTrue(preview.hasWallpaper)
+        assertEquals(1, preview.wallpaperWidth)
+        assertEquals(1, preview.wallpaperHeight)
+        assertTrue(preview.wallpaperBytes!!.contentEquals(ThemeTestSupport.VALID_WEBP))
+        assertEquals("With Wallpaper", preview.presetName)
+        file.delete()
     }
 }

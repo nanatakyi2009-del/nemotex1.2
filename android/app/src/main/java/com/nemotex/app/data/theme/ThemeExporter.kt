@@ -29,7 +29,9 @@ class ThemeExporter(private val context: Context) {
             if (bytes.size > WallpaperManager.MAX_OUTPUT_BYTES) {
                 throw IllegalArgumentException("Wallpaper is too large")
             }
-            if (!isWebp(bytes)) throw IllegalArgumentException("Wallpaper is not a valid WebP file")
+            if (!ThemeWebp.isWebp(bytes) || ThemeWebp.dimensions(bytes) == null) {
+                throw IllegalArgumentException("Wallpaper is not a valid WebP file")
+            }
             bytes
         } else {
             null
@@ -77,11 +79,4 @@ class ThemeExporter(private val context: Context) {
         }
     }
 
-    private fun isWebp(bytes: ByteArray): Boolean {
-        if (bytes.size < 12) return false
-        return bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
-            bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
-            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() &&
-            bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
-    }
 }
