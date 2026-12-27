@@ -54,7 +54,7 @@ export class AuthController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(JwtAuthGuard)
   async logout(@CurrentUser() user: CurrentUserType): Promise<void> {
-    await this.auth.logout(user.userId, user.sessionId);
+    await this.auth.logout(user.userId, user.sessionId, user.deviceId);
   }
 
   /** Sends a new verification code by email (default) or SMS. */

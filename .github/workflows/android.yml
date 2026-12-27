@@ -17,6 +17,12 @@ jobs:
     defaults:
       run:
         working-directory: android
+    # Optional Firebase Cloud Messaging values. Empty secrets keep push off.
+    env:
+      ORG_GRADLE_PROJECT_nemotexFcmProjectId: ${{ secrets.NEMOTEX_FCM_PROJECT_ID }}
+      ORG_GRADLE_PROJECT_nemotexFcmAppId: ${{ secrets.NEMOTEX_FCM_APP_ID }}
+      ORG_GRADLE_PROJECT_nemotexFcmApiKey: ${{ secrets.NEMOTEX_FCM_API_KEY }}
+      ORG_GRADLE_PROJECT_nemotexFcmSenderId: ${{ secrets.NEMOTEX_FCM_SENDER_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

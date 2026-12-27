@@ -21,7 +21,7 @@ export class PushController {
   @Post()
   @HttpCode(HttpStatus.NO_CONTENT)
   register(@CurrentUser() user: CurrentUserType, @Body() dto: RegisterPushTokenDto): Promise<void> {
-    return this.push.register(user.userId, dto.token, dto.platform);
+    return this.push.register(user.userId, user.deviceId, dto.token, dto.platform);
   }
 
   /** Removes a push token, for example on sign-out. */
