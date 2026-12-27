@@ -236,8 +236,10 @@ export class PushService {
     });
   }
 
-  async unregister(userId: string, token: string): Promise<void> {
-    await this.prisma.pushToken.deleteMany({ where: { token, userId } });
+  async unregister(userId: string, deviceId: string, token: string): Promise<void> {
+    // Scope deletion to the requesting device so a token that was rotated or
+    // re-registered on another device is never removed by this caller.
+    await this.prisma.pushToken.deleteMany({ where: { token, userId, deviceId } });
   }
 
   /** True when a real push provider is configured. */

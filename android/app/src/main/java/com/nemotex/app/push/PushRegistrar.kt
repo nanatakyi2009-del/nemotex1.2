@@ -125,7 +125,24 @@ class PushRegistrar(
     suspend fun onSignOut() {
         val current = store.read()
         val token = current.registeredToken ?: current.pendingToken ?: return
-        val userId = current.registeredUserId ?: current.pendingUserId ?: session.currentUserId()
+        val storedUserId = current.registeredUserId ?: current.pendingUserId
+        val sessionUserId = session.currentUserId()
+        // Never remove a token that belongs to another account or device.
+        if (storedUserId != null && sessionUserId != null && storedUserId != sessionUserId) {
+            val base = if (current.registeredToken == token) {
+                current.copy(registeredToken = null, registeredUserId = null)
+            } else {
+                current
+            }
+            store.write(
+                base.copy(
+                    pendingToken = if (base.pendingToken == token) null else base.pendingToken,
+                    pendingUserId = if (base.pendingToken == token) null else base.pendingUserId,
+                ),
+            )
+            return
+        }
+        val userId = storedUserId ?: sessionUserId
         val removed = unregisterWithRetry(token)
         val latest = store.read()
         val base = if (latest.registeredToken == token) {

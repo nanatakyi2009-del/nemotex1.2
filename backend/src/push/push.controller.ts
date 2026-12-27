@@ -31,6 +31,6 @@ export class PushController {
     @CurrentUser() user: CurrentUserType,
     @Body() dto: UnregisterPushTokenDto,
   ): Promise<void> {
-    return this.push.unregister(user.userId, dto.token);
+    return this.push.unregister(user.userId, user.deviceId, dto.token);
   }
 }
