@@ -2,9 +2,13 @@ package com.nemotex.app.feature.chats
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import java.io.File
@@ -54,25 +58,59 @@ private fun InputStream.readBytesLimited(limit: Long): ByteArray {
 
 /** Records a voice note to a private cache file with MPEG-4 AAC. */
 class VoiceRecorder(private val context: Context) {
+    companion object {
+        const val MAX_DURATION_MS = 5 * 60 * 1000
+        private const val STALE_FILE_AGE_MS = 60 * 60 * 1000L
+    }
+
     private var recorder: MediaRecorder? = null
     private var output: File? = null
+    private var recordingStartedAt: Long = 0L
+    var onMaxDurationReached: (() -> Unit)? = null
+    var onError: (() -> Unit)? = null
+
+    init {
+        cleanupStaleRecordings()
+    }
 
     @Suppress("DEPRECATION")
     fun start(): Boolean {
+        cleanupStaleRecordings()
         val dir = File(context.cacheDir, "media").apply { mkdirs() }
         val file = File(dir, "record-${System.currentTimeMillis()}.m4a")
         return try {
-            val r = MediaRecorder()
+            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                MediaRecorder()
+            }
             r.setAudioSource(MediaRecorder.AudioSource.MIC)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             r.setAudioEncodingBitRate(64_000)
             r.setAudioSamplingRate(44_100)
+            r.setMaxDuration(MAX_DURATION_MS)
             r.setOutputFile(file.absolutePath)
+            r.setOnInfoListener { _, what, _ ->
+                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                    onMaxDurationReached?.invoke()
+                }
+            }
+            r.setOnErrorListener { _, _, _ ->
+                runCatching { r.stop() }
+                runCatching { r.release() }
+                if (recorder === r) {
+                    recorder = null
+                }
+                output?.delete()
+                output = null
+                onError?.invoke()
+            }
             r.prepare()
             r.start()
             recorder = r
             output = file
+            recordingStartedAt = System.currentTimeMillis()
             true
         } catch (_: Exception) {
             runCatching { recorder?.release() }
@@ -81,6 +119,9 @@ class VoiceRecorder(private val context: Context) {
             false
         }
     }
+
+    fun elapsedMs(): Long =
+        if (recorder != null) (System.currentTimeMillis() - recordingStartedAt).coerceAtLeast(0L) else 0L
 
     /** Stops recording and returns the file. Returns null when the clip was too short. */
     fun stop(): PickedFile? {
@@ -108,33 +149,124 @@ class VoiceRecorder(private val context: Context) {
         output?.delete()
         output = null
     }
+
+    private fun cleanupStaleRecordings() {
+        val dir = File(context.cacheDir, "media")
+        if (!dir.exists()) return
+        val now = System.currentTimeMillis()
+        val active = output
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith("record-") && f.name.endsWith(".m4a")) {
+                if (f != active && now - f.lastModified() > STALE_FILE_AGE_MS) {
+                    f.delete()
+                }
+            }
+        }
+    }
 }
 
 /** Plays one downloaded voice note. Release it when the composable leaves. */
 class VoicePlayer(private val context: Context) {
     private var player: MediaPlayer? = null
+    private var audioFile: File? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioManager: AudioManager =
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var onDoneCallback: (() -> Unit)? = null
 
-    fun play(bytes: ByteArray, fileName: String, onDone: () -> Unit): Boolean {
-        stop()
+    private fun requestAudioFocus(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener { focusChange ->
+                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                        focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                    ) {
+                        stop()
+                        onDoneCallback?.invoke()
+                    }
+                }
+                .build()
+            audioFocusRequest = req
+            audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                { focusChange ->
+                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                        focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                    ) {
+                        stop()
+                        onDoneCallback?.invoke()
+                    }
+                },
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+            ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(null)
+        }
+        audioFocusRequest = null
+    }
+
+    suspend fun play(bytes: ByteArray, fileName: String, onDone: () -> Unit): Boolean {
         val dir = File(context.cacheDir, "media").apply { mkdirs() }
         val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "voice.m4a" }
-        val file = File(dir, "play-${System.nanoTime()}-$safe")
-        return try {
-            file.writeBytes(bytes)
-            val mp = MediaPlayer()
-            mp.setDataSource(file.absolutePath)
-            mp.setOnCompletionListener {
+        val file = with(kotlinx.coroutines.Dispatchers.IO) {
+            val f = File(dir, "play-${System.nanoTime()}-$safe")
+            runCatching { f.writeBytes(bytes) }.getOrNull()
+            f
+        }
+        return playFile(file, onDone)
+    }
+
+    suspend fun playFile(file: File, onDone: () -> Unit): Boolean {
+        stop()
+        if (!file.exists()) return false
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            try {
+                requestAudioFocus()
+                val mp = MediaPlayer()
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                mp.setDataSource(file.absolutePath)
+                mp.setOnPreparedListener { prepared ->
+                    prepared.start()
+                }
+                mp.setOnCompletionListener {
+                    stop()
+                    onDone()
+                }
+                mp.setOnErrorListener { _, _, _ ->
+                    stop()
+                    onDone()
+                    true
+                }
+                player = mp
+                audioFile = file
+                onDoneCallback = onDone
+                mp.prepareAsync()
+                true
+            } catch (_: Exception) {
                 stop()
-                onDone()
+                runCatching { file.delete() }
+                false
             }
-            mp.prepare()
-            mp.start()
-            player = mp
-            true
-        } catch (_: Exception) {
-            stop()
-            file.delete()
-            false
         }
     }
 
@@ -144,6 +276,10 @@ class VoicePlayer(private val context: Context) {
             runCatching { mp.release() }
         }
         player = null
+        abandonAudioFocus()
+        audioFile?.let { runCatching { it.delete() } }
+        audioFile = null
+        onDoneCallback = null
     }
 }
 
@@ -159,6 +295,19 @@ fun openDownloadedFile(context: Context, bytes: ByteArray, fileName: String, con
             .setDataAndType(uri, contentType)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(Intent.createChooser(intent, fileName))
+    }
+}
+
+/** Deletes NEMOTEX-owned media cache and temporary files. Safe if files are missing or in use. */
+fun cleanupMediaCache(context: Context) {
+    val dir = File(context.cacheDir, "media")
+    if (!dir.exists()) return
+    dir.listFiles()?.forEach { f ->
+        if (f.isFile) {
+            runCatching { f.delete() }
+        } else if (f.isDirectory) {
+            runCatching { f.deleteRecursively() }
+        }
     }
 }
 

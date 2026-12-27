@@ -79,8 +79,10 @@ import com.nemotex.app.ui.components.NemoErrorState
 import com.nemotex.app.ui.components.NemoLoadingState
 import com.nemotex.app.ui.components.NemoScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun ChatScreen(
@@ -155,11 +157,23 @@ fun ChatScreen(
     // Voice note recording and the microphone permission it needs.
     var recording by remember { mutableStateOf(false) }
     var recordStartedAt by remember { mutableStateOf(0L) }
+    var recordingElapsedMs by remember { mutableStateOf(0L) }
     val recorder = remember { VoiceRecorder(context) }
     DisposableEffect(Unit) {
         onDispose { recorder.cancel() }
     }
+    val cancelRecording: () -> Unit = {
+        recorder.cancel()
+        recording = false
+        recordingElapsedMs = 0L
+    }
+    lateinit var stopRecording: () -> Unit
     val startRecording: () -> Unit = {
+        recorder.onMaxDurationReached = { stopRecording() }
+        recorder.onError = {
+            recording = false
+            viewModel.reportError(R.string.error_record_failed)
+        }
         if (recorder.start()) {
             recordStartedAt = System.currentTimeMillis()
             recording = true
@@ -167,16 +181,27 @@ fun ChatScreen(
             viewModel.reportError(R.string.error_record_failed)
         }
     }
-    val stopRecording: () -> Unit = {
+    stopRecording = {
         val durationMs = (System.currentTimeMillis() - recordStartedAt).coerceAtLeast(0L)
         val picked = recorder.stop()
         recording = false
+        recordingElapsedMs = 0L
         if (picked == null) {
             viewModel.reportError(R.string.error_record_failed)
         } else {
             scope.launch(Dispatchers.IO) {
                 viewModel.sendAttachment(picked.bytes, picked.name, durationMs)
             }
+        }
+    }
+    LaunchedEffect(recording) {
+        if (recording) {
+            while (recording) {
+                recordingElapsedMs = System.currentTimeMillis() - recordStartedAt
+                delay(500)
+            }
+        } else {
+            recordingElapsedMs = 0L
         }
     }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -211,6 +236,10 @@ fun ChatScreen(
     }
     val loadAttachment: suspend (String) -> ByteArray? = { attachmentId ->
         runCatching { chatRepository.downloadAttachment(attachmentId) }.getOrNull()
+    }
+    val loadAttachmentFile: suspend (String) -> File? = { attachmentId ->
+        val dest = File(File(context.cacheDir, "media"), "play-${System.currentTimeMillis()}.m4a")
+        runCatching { chatRepository.downloadAttachmentToFile(attachmentId, dest) }.getOrNull()
     }
 
     // Call buttons ask for the microphone (and camera) before the call starts.
@@ -340,6 +369,7 @@ fun ChatScreen(
                                     null
                                 },
                                 loadAttachment = loadAttachment,
+                                loadAttachmentFile = loadAttachmentFile,
                                 onAttachmentError = { viewModel.reportError(R.string.error_not_found) },
                             )
                         }
@@ -358,7 +388,13 @@ fun ChatScreen(
             }
             if (state.uploading || recording) {
                 Text(
-                    text = stringResource(if (recording) R.string.chat_recording else R.string.chat_uploading),
+                    text = if (recording) {
+                        stringResource(R.string.chat_recording) + " " +
+                            formatDuration(recordingElapsedMs) + " / " +
+                            formatDuration(VoiceRecorder.MAX_DURATION_MS.toLong())
+                    } else {
+                        stringResource(R.string.chat_uploading)
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
@@ -427,6 +463,14 @@ fun ChatScreen(
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                     ) {
                         Text(stringResource(if (recording) R.string.chat_record_stop else R.string.chat_record))
+                    }
+                    if (recording) {
+                        TextButton(
+                            onClick = cancelRecording,
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                        ) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
                     }
                 }
                 OutlinedTextField(
@@ -665,6 +709,7 @@ private fun MessageBubble(
     onRetry: () -> Unit,
     onLongPress: (() -> Unit)?,
     loadAttachment: suspend (String) -> ByteArray?,
+    loadAttachmentFile: suspend (String) -> File?,
     onAttachmentError: () -> Unit,
 ) {
     val deleted = message.deletedAt != null
@@ -723,7 +768,7 @@ private fun MessageBubble(
                             attachmentId = attachmentId,
                             fileName = message.attachmentFileName,
                             durationMs = message.attachmentDurationMs,
-                            loadAttachment = loadAttachment,
+                            loadAttachmentFile = loadAttachmentFile,
                             onError = onAttachmentError,
                         )
                         else -> FileAttachment(
@@ -818,7 +863,7 @@ private fun AudioAttachment(
     attachmentId: String,
     fileName: String?,
     durationMs: Long?,
-    loadAttachment: suspend (String) -> ByteArray?,
+    loadAttachmentFile: suspend (String) -> File?,
     onError: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -839,10 +884,13 @@ private fun AudioAttachment(
                 } else if (!loading) {
                     loading = true
                     scope.launch {
-                        val bytes = loadAttachment(attachmentId)
+                        val file = loadAttachmentFile(attachmentId)
                         loading = false
-                        val ok = bytes != null &&
-                            player.play(bytes, fileName ?: "voice.m4a") { playing = false }
+                        if (file == null) {
+                            onError()
+                            return@launch
+                        }
+                        val ok = player.playFile(file) { playing = false }
                         playing = ok
                         if (!ok) onError()
                     }

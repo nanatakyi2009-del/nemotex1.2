@@ -13,6 +13,7 @@ import com.nemotex.app.data.auth.EncryptedTokenStore
 import com.nemotex.app.data.call.CallRepository
 import com.nemotex.app.data.call.WebRtcCallEngine
 import com.nemotex.app.data.chat.ChatRepository
+import com.nemotex.app.feature.chats.cleanupMediaCache
 import com.nemotex.app.data.local.NemotexDatabase
 import com.nemotex.app.data.theme.ThemeController
 import com.nemotex.app.data.theme.ThemePreferencesStore
@@ -129,6 +130,7 @@ class AppContainer(context: Context) {
             pushRegistrar.onSignOut()
             FirebasePush.cancelAllNotifications(appContext)
             ConversationVisibility.clear()
+            cleanupMediaCache(appContext)
         }
         if (FirebasePush.isConfigured()) {
             appScope.launch {
@@ -141,6 +143,7 @@ class AppContainer(context: Context) {
                         AuthState.SignedOut -> {
                             FirebasePush.cancelAllNotifications(appContext)
                             ConversationVisibility.clear()
+                            cleanupMediaCache(appContext)
                         }
                         AuthState.Loading -> Unit
                     }
@@ -152,6 +155,7 @@ class AppContainer(context: Context) {
                     if (state is AuthState.SignedOut) {
                         FirebasePush.cancelAllNotifications(appContext)
                         ConversationVisibility.clear()
+                        cleanupMediaCache(appContext)
                     }
                 }
             }
