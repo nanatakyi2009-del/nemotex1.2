@@ -201,6 +201,16 @@ class NemotexMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val type = message.data["type"]
+        if (type == "call.incoming") {
+            val callId = message.data["callId"] ?: return
+            val conversationId = message.data["conversationId"]
+            val kind = message.data["kind"] ?: "AUDIO"
+            val callerName = message.data["callerDisplayName"]
+                ?: message.notification?.title
+                ?: getString(R.string.app_name)
+            IncomingCallNotifications.show(this, callId, conversationId, kind, callerName)
+            return
+        }
         if (type != null && type != "message.new") return
         val conversationId = NotificationTap.validConversationId(message.data["conversationId"])
         if (ConversationVisibility.isVisible(conversationId)) return

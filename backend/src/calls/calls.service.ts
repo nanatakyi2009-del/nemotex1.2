@@ -5,10 +5,12 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../messaging/realtime.service';
+import { PushService } from '../push/push.service';
 import { assertCallsEnabled, CallConfig, CALL_CONFIG } from './calls.config';
 import { AnswerCallDto, CallKind, IceCandidateDto, StartCallDto } from './calls.dto';
 
@@ -48,7 +50,10 @@ export class CallsService {
     private readonly prisma: PrismaService,
     private readonly realtime: RealtimeService,
     @Inject(CALL_CONFIG) private readonly config: CallConfig,
+    @Optional() private readonly push?: PushService,
   ) {}
+
+  private readonly ringingTimers = new Map<string, NodeJS.Timeout>();
 
   getConfig(): CallConfig {
     return this.config;
@@ -95,19 +100,39 @@ export class CallsService {
     this.calls.set(call.id, call);
 
     const p = mine.user.profile;
+    const from = {
+      id: mine.user.id,
+      username: mine.user.username,
+      displayName: p?.displayName ?? mine.user.username,
+      avatarUrl: p?.avatarUrl ?? null,
+    };
     this.realtime.emitToUsers([callee.userId], {
       type: 'call.incoming',
       callId: call.id,
       conversationId: call.conversationId,
       kind: call.kind,
       sdpOffer: call.offer,
-      from: {
-        id: mine.user.id,
-        username: mine.user.username,
-        displayName: p?.displayName ?? mine.user.username,
-        avatarUrl: p?.avatarUrl ?? null,
-      },
+      from,
     });
+
+    // Push is a fallback for devices without an open socket. It carries only
+    // the call id and caller details, with a short TTL matching the ring time.
+    const skipDevices = this.realtime.connectedDeviceIds(callee.userId);
+    void this.push
+      ?.notifyIncomingCall({
+        callerId: mine.user.id,
+        callerName: from.displayName,
+        callerUsername: from.username,
+        callerAvatarUrl: from.avatarUrl,
+        recipientUserId: callee.userId,
+        callId: call.id,
+        conversationId: call.conversationId,
+        kind: call.kind,
+        skipDeviceIds: skipDevices,
+      })
+      .catch(() => undefined);
+
+    this.scheduleRingingTimeout(call.id);
     return toView(call);
   }
 
@@ -115,6 +140,7 @@ export class CallsService {
     const call = this.findForParticipant(userId, callId);
     if (call.calleeId !== userId) throw new ForbiddenException('Only the callee can answer');
     if (call.status !== 'RINGING') throw new ConflictException('Call is not ringing');
+    this.clearRingingTimeout(call.id);
     call.status = 'ACTIVE';
     call.answer = dto.sdpAnswer;
     call.answeredAt = new Date();
@@ -145,6 +171,7 @@ export class CallsService {
     const call = this.findForParticipant(userId, callId);
     if (call.calleeId !== userId) throw new ForbiddenException('Only the callee can decline');
     if (call.status !== 'RINGING') throw new ConflictException('Call is not ringing');
+    this.clearRingingTimeout(call.id);
     call.status = 'DECLINED';
     call.endedAt = new Date();
     this.realtime.emitToUsers([call.callerId], { type: 'call.declined', callId: call.id });
@@ -153,6 +180,7 @@ export class CallsService {
   end(userId: string, callId: string): void {
     const call = this.findForParticipant(userId, callId);
     if (call.status === 'ENDED' || call.status === 'DECLINED') return;
+    this.clearRingingTimeout(call.id);
     const wasRinging = call.status === 'RINGING';
     call.status = 'ENDED';
     call.endedAt = new Date();
@@ -166,6 +194,34 @@ export class CallsService {
 
   get(userId: string, callId: string): CallView {
     return toView(this.findForParticipant(userId, callId));
+  }
+
+  private scheduleRingingTimeout(callId: string): void {
+    this.clearRingingTimeout(callId);
+    const timer = setTimeout(() => {
+      this.handleRingingTimeout(callId);
+    }, this.config.ringingTimeoutMs ?? 40_000);
+    timer.unref?.();
+    this.ringingTimers.set(callId, timer);
+  }
+
+  private clearRingingTimeout(callId: string): void {
+    const timer = this.ringingTimers.get(callId);
+    if (timer) clearTimeout(timer);
+    this.ringingTimers.delete(callId);
+  }
+
+  private handleRingingTimeout(callId: string): void {
+    const call = this.calls.get(callId);
+    if (!call || call.status !== 'RINGING') return;
+    call.status = 'ENDED';
+    call.endedAt = new Date();
+    this.clearRingingTimeout(callId);
+    this.realtime.emitToUsers([call.callerId, call.calleeId], {
+      type: 'call.ended',
+      callId: call.id,
+      reason: 'missed',
+    });
   }
 
   private findForParticipant(userId: string, callId: string): CallRecord {

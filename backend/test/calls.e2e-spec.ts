@@ -76,7 +76,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
     db = await startTestDb();
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(CALL_CONFIG)
-      .useValue({ enabled: true, iceServers: ICE_SERVERS })
+      .useValue({ enabled: true, iceServers: ICE_SERVERS, ringingTimeoutMs: 40000 })
       .compile();
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('v1');
@@ -148,7 +148,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
       .get('/v1/calls/config')
       .set('Authorization', auth(ada))
       .expect(200);
-    expect(config.body).toEqual({ enabled: true, iceServers: ICE_SERVERS });
+    expect(config.body).toEqual({ enabled: true, iceServers: ICE_SERVERS, ringingTimeoutMs: 40000 });
 
     const bobWs = await connectSocket(wsUrl, bob.tokens.accessToken);
     const adaWs = await connectSocket(wsUrl, ada.tokens.accessToken);
@@ -305,7 +305,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
       .get('/v1/calls/config')
       .set('Authorization', auth(bob))
       .expect(200);
-    expect(second.body).toEqual({ enabled: true, iceServers: ICE_SERVERS });
+    expect(second.body).toEqual({ enabled: true, iceServers: ICE_SERVERS, ringingTimeoutMs: 40000 });
   });
 
   it('declines a ringing call and validates call input', async () => {
@@ -387,7 +387,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
   it('leaves calls off when no ICE server is configured', async () => {
     const disabledRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(CALL_CONFIG)
-      .useValue({ enabled: false, iceServers: [] })
+      .useValue({ enabled: false, iceServers: [], ringingTimeoutMs: 40000 })
       .compile();
     const disabled = disabledRef.createNestApplication();
     disabled.setGlobalPrefix('v1');
@@ -404,7 +404,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
         .get('/v1/calls/config')
         .set('Authorization', auth(ada))
         .expect(200);
-      expect(config.body).toEqual({ enabled: false, iceServers: [] });
+      expect(config.body).toEqual({ enabled: false, iceServers: [], ringingTimeoutMs: 40000 });
       await request(disabled.getHttpServer())
         .post('/v1/calls')
         .set('Authorization', auth(ada))

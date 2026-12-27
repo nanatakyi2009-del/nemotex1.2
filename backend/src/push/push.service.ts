@@ -195,6 +195,18 @@ function base64url(value: string): string {
   return Buffer.from(value, 'utf8').toString('base64url');
 }
 
+export interface NotifyIncomingCallInput {
+  callerId: string;
+  callerName: string;
+  callerUsername?: string;
+  callerAvatarUrl?: string | null;
+  recipientUserId: string;
+  callId: string;
+  conversationId: string;
+  kind: 'AUDIO' | 'VIDEO';
+  skipDeviceIds?: string[];
+}
+
 export interface NotifyMessageInput {
   senderId: string;
   senderName: string;
@@ -302,6 +314,60 @@ export class PushService {
         tag,
         collapseKey: tag,
         ttlSeconds: DEFAULT_PUSH_TTL_SECONDS,
+      });
+      if (result.ok) sent += 1;
+      if (result.unregistered) {
+        await this.prisma.pushToken.deleteMany({ where: { token: row.token } }).catch(() => undefined);
+      }
+    }
+    return sent;
+  }
+
+  /**
+   * Sends an incoming-call push to the recipient's devices. The payload carries
+   * only the call id and caller details, uses the incoming-call channel, and
+   * expires with the ringing timeout so stale calls do not notify.
+   */
+  async notifyIncomingCall(input: NotifyIncomingCallInput): Promise<number> {
+    if (!this.transport) return 0;
+    const tokens = await this.prisma.pushToken.findMany({
+      where: { userId: input.recipientUserId },
+      select: { token: true, deviceId: true },
+    });
+    if (tokens.length === 0) return 0;
+
+    const settings = await this.prisma.notificationSetting.findMany({
+      where: { userId: input.recipientUserId },
+    });
+    const settingsRow = settings[0];
+    if (!(settingsRow?.pushEnabled ?? true)) return 0;
+
+    const skipDevices = new Set(input.skipDeviceIds ?? []);
+    const enabledTokens = tokens.filter((row) => !skipDevices.has(row.deviceId));
+    if (enabledTokens.length === 0) return 0;
+
+    const title = input.callerName || 'NEMOTEX';
+    const body = input.kind === 'VIDEO' ? 'Incoming video call' : 'Incoming voice call';
+    let sent = 0;
+    for (const row of enabledTokens) {
+      const result = await this.transport.send({
+        token: row.token,
+        title,
+        body,
+        data: {
+          type: 'call.incoming',
+          callId: input.callId,
+          conversationId: input.conversationId,
+          kind: input.kind,
+          callerId: input.callerId,
+          callerUsername: input.callerUsername ?? '',
+          callerDisplayName: input.callerName,
+          callerAvatarUrl: input.callerAvatarUrl ?? '',
+        },
+        channelId: 'incoming_calls',
+        tag: `call-${input.callId}`,
+        collapseKey: `call-${input.callId}`,
+        ttlSeconds: 40,
       });
       if (result.ok) sent += 1;
       if (result.unregistered) {

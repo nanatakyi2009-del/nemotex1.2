@@ -29,6 +29,7 @@ import kotlin.coroutines.resume
 object FirebasePush {
     const val MESSAGE_CHANNEL_ID = "messages"
     const val CALL_CHANNEL_ID = "calls"
+    const val INCOMING_CALL_CHANNEL_ID = "incoming_calls"
 
     fun isConfigured(): Boolean =
         BuildConfig.FCM_PROJECT_ID.isNotEmpty() &&
@@ -66,6 +67,13 @@ object FirebasePush {
             manager,
             context,
             CALL_CHANNEL_ID,
+            R.string.notification_channel_calls,
+            R.string.notification_channel_calls_desc,
+        )
+        ensureChannel(
+            manager,
+            context,
+            INCOMING_CALL_CHANNEL_ID,
             R.string.notification_channel_calls,
             R.string.notification_channel_calls_desc,
         )

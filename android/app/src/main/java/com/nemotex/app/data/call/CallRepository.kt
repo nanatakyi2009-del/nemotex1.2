@@ -17,6 +17,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import android.content.Context
+import com.nemotex.app.calls.CallForegroundService
+import com.nemotex.app.calls.CallServiceBridge
+import com.nemotex.app.push.IncomingCallNotifications
 import org.webrtc.SurfaceViewRenderer
 
 /**
@@ -69,6 +73,7 @@ class CallRepository(
     private val socket: ChatSocket,
     private val scope: CoroutineScope,
     private val engineFactory: () -> CallMediaEngine,
+    private val appContext: Context? = null,
 ) {
     private val _state = MutableStateFlow<CallState>(CallState.Idle)
     val state: StateFlow<CallState> = _state.asStateFlow()
@@ -205,6 +210,7 @@ class CallRepository(
             )
             if (_state.value is CallState.Incoming) {
                 _state.value = CallState.Active(current.session)
+                appContext?.let { CallForegroundService.start(it, current.session.callId ?: "", current.session.peerName) }
             }
             flushRemoteIce()
         } catch (error: Exception) {
@@ -292,6 +298,7 @@ class CallRepository(
     }
 
     private fun reset(errorRes: Int?) {
+        val endingCallId = session?.callId
         engine?.release()
         engine = null
         session = null
@@ -299,6 +306,8 @@ class CallRepository(
         pendingRemoteIce.clear()
         _muted.value = false
         _state.value = CallState.Idle
+        appContext?.let { CallForegroundService.stop(it) }
+        endingCallId?.let { id -> appContext?.let { IncomingCallNotifications.cancel(it, id) } }
         if (errorRes != null) _errorRes.value = errorRes
     }
 
@@ -331,6 +340,7 @@ class CallRepository(
                 val current = session
                 if (current != null && _state.value is CallState.Outgoing) {
                     _state.value = CallState.Active(current)
+                    appContext?.let { CallForegroundService.start(it, current.callId ?: "", current.peerName) }
                 }
             }
             is ChatSocketEvent.CallDeclined -> {

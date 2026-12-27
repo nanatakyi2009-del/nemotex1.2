@@ -110,9 +110,19 @@ class AppContainer(context: Context) {
         socket = chatSocket,
         scope = appScope,
         engineFactory = { WebRtcCallEngine(appContext) },
+        appContext = appContext,
     )
 
     init {
+        com.nemotex.app.calls.CallServiceBridge.acceptCall = { _ ->
+            appScope.launch { runCatching { callRepository.accept() } }
+        }
+        com.nemotex.app.calls.CallServiceBridge.declineCall = { _ ->
+            appScope.launch { runCatching { callRepository.decline() } }
+        }
+        com.nemotex.app.calls.CallServiceBridge.endCall = {
+            appScope.launch { runCatching { callRepository.hangUp() } }
+        }
         val endpoint = ApiConfiguration.safeEndpoint(BuildConfig.API_BASE_URL)
         Log.i(
             "NEMOTEX-NET",
