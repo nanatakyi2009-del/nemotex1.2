@@ -14,6 +14,8 @@ data class ThemeImportPreview(
     val presetName: String,
     val baseThemeId: String,
     val baseThemeName: String,
+    val originalBaseThemeId: String,
+    val baseThemeFallback: Boolean,
     val mode: ThemeMode,
     val animationIntensity: AnimationIntensity,
     val hasWallpaper: Boolean,
@@ -172,8 +174,11 @@ class ThemeImporter(private val context: Context) {
         if (preset.baseThemeId.isBlank()) {
             return ThemeImportResult.Error("Base theme is missing")
         }
-        val baseDefinition = ThemeCatalog.byId(preset.baseThemeId)
-            ?: return ThemeImportResult.Error("Unknown base theme")
+        // An unknown base theme from a newer app version falls back to the
+        // default built-in theme instead of rejecting the whole package.
+        val catalogBase = ThemeCatalog.byId(preset.baseThemeId)
+        val baseThemeFallback = catalogBase == null
+        val baseDefinition = catalogBase ?: ThemeCatalog.default()
 
         val declaredWallpaper = manifest.wallpaper
         if (declaredWallpaper == null && wallpaperBytes != null) {
@@ -211,8 +216,10 @@ class ThemeImporter(private val context: Context) {
 
         val preview = ThemeImportPreview(
             presetName = preset.name.trim(),
-            baseThemeId = preset.baseThemeId,
+            baseThemeId = baseDefinition.id,
             baseThemeName = baseDefinition.name,
+            originalBaseThemeId = preset.baseThemeId,
+            baseThemeFallback = baseThemeFallback,
             mode = preset.mode,
             animationIntensity = preset.animationIntensity,
             hasWallpaper = wallpaperBytes != null,
