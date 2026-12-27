@@ -1,11 +1,12 @@
 package com.nemotex.app.data.theme
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 
@@ -33,7 +34,16 @@ class ThemeImporter(private val context: Context) {
         encodeDefaults = true
     }
 
-    fun parse(inputStream: java.io.InputStream): ThemeImportResult {
+    fun parse(inputStream: InputStream): ThemeImportResult {
+        return try {
+            parseInternal(inputStream)
+        } catch (e: Throwable) {
+            ThemeImportResult.Error("Invalid or corrupted archive")
+        }
+    }
+
+    private fun parseInternal(inputStream: InputStream): ThemeImportResult {
+        // Read the whole package with a hard size limit.
         val packageBytes = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         var total = 0L
@@ -48,11 +58,19 @@ class ThemeImporter(private val context: Context) {
         }
         val bytes = packageBytes.toByteArray()
 
+        // Magic check: ZIP local file header.
         if (bytes.size < 4 ||
             bytes[0] != 0x50.toByte() || bytes[1] != 0x4B.toByte() ||
             bytes[2] != 0x03.toByte() || bytes[3] != 0x04.toByte()
         ) {
             return ThemeImportResult.Error("Unsupported archive format")
+        }
+
+        // Inspect the central directory before streaming: reject encrypted
+        // entries, unsupported methods, too many entries and malformed zips.
+        when (val scan = scanCentralDirectory(bytes)) {
+            is ZipScan.Error -> return ThemeImportResult.Error(scan.message)
+            is ZipScan.Ok -> Unit
         }
 
         val zipInput = ZipInputStream(ByteArrayInputStream(bytes))
@@ -69,68 +87,60 @@ class ThemeImporter(private val context: Context) {
             while (entry != null) {
                 entryCount++
                 if (entryCount > MAX_ENTRIES) {
-                    zipInput.closeEntry()
                     return ThemeImportResult.Error("Too many archive entries")
                 }
                 val name = entry.name
                 if (name.isEmpty() || name.startsWith("/") || name.contains("\\") ||
                     name.contains("..") || name.contains("/")
                 ) {
-                    zipInput.closeEntry()
                     return ThemeImportResult.Error("Invalid entry path")
                 }
                 if (entry.isDirectory) {
-                    zipInput.closeEntry()
                     return ThemeImportResult.Error("Directories are not allowed")
                 }
                 if (entry.method != ZipEntry.DEFLATED && entry.method != ZipEntry.STORED) {
-                    zipInput.closeEntry()
                     return ThemeImportResult.Error("Unsupported compression method")
                 }
 
                 val entryBytes = try {
                     readEntryWithLimit(zipInput, MAX_ENTRY_UNCOMPRESSED_BYTES)
-                } catch (e: Exception) {
-                    zipInput.closeEntry()
+                } catch (e: EntryTooLargeException) {
                     return ThemeImportResult.Error("Archive entry is too large")
                 }
+
+                val expectedCrc = entry.crc
+                if (expectedCrc != -1L) {
+                    val crc = CRC32().apply { update(entryBytes) }.value
+                    if (crc != expectedCrc) {
+                        return ThemeImportResult.Error("Invalid archive checksum")
+                    }
+                }
+
                 totalUncompressed += entryBytes.size
                 if (totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES) {
-                    zipInput.closeEntry()
                     return ThemeImportResult.Error("Archive is too large when unpacked")
                 }
 
                 when (name) {
                     "manifest.json" -> {
-                        if (manifestSeen) {
-                            duplicateEntry = true
-                        } else {
+                        if (manifestSeen) duplicateEntry = true else {
                             manifestBytes = entryBytes
                             manifestSeen = true
                         }
                     }
                     "wallpaper.webp" -> {
-                        if (wallpaperSeen) {
-                            duplicateEntry = true
-                        } else {
+                        if (wallpaperSeen) duplicateEntry = true else {
                             wallpaperBytes = entryBytes
                             wallpaperSeen = true
                         }
                     }
-                    else -> {
-                        zipInput.closeEntry()
-                        return ThemeImportResult.Error("Unexpected archive entry: $name")
-                    }
+                    else -> return ThemeImportResult.Error("Unexpected archive entry: $name")
                 }
 
-                try {
-                    zipInput.closeEntry()
-                } catch (e: Exception) {
-                    return ThemeImportResult.Error("Invalid or corrupted archive")
-                }
+                zipInput.closeEntry()
                 entry = zipInput.nextEntry
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             return ThemeImportResult.Error("Invalid or corrupted archive")
         } finally {
             runCatching { zipInput.close() }
@@ -145,7 +155,7 @@ class ThemeImporter(private val context: Context) {
 
         val manifest = try {
             json.decodeFromString<ThemeExportManifest>(manifestBytes.toString(Charsets.UTF_8))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             return ThemeImportResult.Error("Invalid manifest")
         }
 
@@ -162,6 +172,22 @@ class ThemeImporter(private val context: Context) {
         if (preset.baseThemeId.isBlank()) {
             return ThemeImportResult.Error("Base theme is missing")
         }
+        val baseDefinition = ThemeCatalog.byId(preset.baseThemeId)
+            ?: return ThemeImportResult.Error("Unknown base theme")
+
+        val declaredWallpaper = manifest.wallpaper
+        if (declaredWallpaper == null && wallpaperBytes != null) {
+            return ThemeImportResult.Error("Wallpaper entry is not declared in manifest")
+        }
+        if (declaredWallpaper != null && wallpaperBytes == null) {
+            return ThemeImportResult.Error("Missing wallpaper file")
+        }
+        if (declaredWallpaper != null && !declaredWallpaper.format.equals("webp", ignoreCase = true)) {
+            return ThemeImportResult.Error("Unsupported wallpaper format")
+        }
+        if (declaredWallpaper != null && declaredWallpaper.entryName != "wallpaper.webp") {
+            return ThemeImportResult.Error("Unexpected wallpaper entry name")
+        }
 
         var wallpaperWidth = 0
         var wallpaperHeight = 0
@@ -169,31 +195,24 @@ class ThemeImporter(private val context: Context) {
             if (wallpaperBytes.size > WallpaperManager.MAX_OUTPUT_BYTES) {
                 return ThemeImportResult.Error("Wallpaper is too large")
             }
-            if (!isWebp(wallpaperBytes)) {
-                return ThemeImportResult.Error("Wallpaper is not a valid WebP file")
-            }
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(wallpaperBytes, 0, wallpaperBytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            val dimensions = ThemeWebp.dimensions(wallpaperBytes)
+                ?: return ThemeImportResult.Error("Wallpaper is not a valid WebP file")
+            val width = dimensions.first
+            val height = dimensions.second
+            if (width <= 0 || height <= 0) {
                 return ThemeImportResult.Error("Cannot decode wallpaper")
             }
-            if (bounds.outWidth > WallpaperManager.MAX_DIMENSION ||
-                bounds.outHeight > WallpaperManager.MAX_DIMENSION
-            ) {
+            if (width > WallpaperManager.MAX_DIMENSION || height > WallpaperManager.MAX_DIMENSION) {
                 return ThemeImportResult.Error("Wallpaper dimensions are too large")
             }
-            wallpaperWidth = bounds.outWidth
-            wallpaperHeight = bounds.outHeight
-        } else if (manifest.wallpaper != null) {
-            return ThemeImportResult.Error("Missing wallpaper file")
+            wallpaperWidth = width
+            wallpaperHeight = height
         }
-
-        val baseThemeName = ThemeCatalog.byId(preset.baseThemeId)?.name ?: preset.baseThemeId
 
         val preview = ThemeImportPreview(
             presetName = preset.name.trim(),
             baseThemeId = preset.baseThemeId,
-            baseThemeName = baseThemeName,
+            baseThemeName = baseDefinition.name,
             mode = preset.mode,
             animationIntensity = preset.animationIntensity,
             hasWallpaper = wallpaperBytes != null,
@@ -205,6 +224,8 @@ class ThemeImporter(private val context: Context) {
         return ThemeImportResult.Preview(preview)
     }
 
+    private class EntryTooLargeException : Exception()
+
     private fun readEntryWithLimit(zis: ZipInputStream, limit: Long): ByteArray {
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
@@ -213,7 +234,7 @@ class ThemeImporter(private val context: Context) {
             val read = zis.read(buffer)
             if (read < 0) break
             total += read
-            if (total > limit) throw IllegalArgumentException("Entry too large")
+            if (total > limit) throw EntryTooLargeException()
             out.write(buffer, 0, read)
         }
         return out.toByteArray()
@@ -226,12 +247,60 @@ class ThemeImporter(private val context: Context) {
         return true
     }
 
-    private fun isWebp(bytes: ByteArray): Boolean {
-        if (bytes.size < 12) return false
-        return bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
-            bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
-            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() &&
-            bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+    private sealed class ZipScan {
+        data class Ok(val entryCount: Int) : ZipScan()
+        data class Error(val message: String) : ZipScan()
+    }
+
+    private fun scanCentralDirectory(bytes: ByteArray): ZipScan {
+        if (bytes.size < 22) return ZipScan.Error("Invalid or corrupted archive")
+        var eocd = -1
+        val min = maxOf(0, bytes.size - 22 - 0xFFFF)
+        for (i in bytes.size - 22 downTo min) {
+            if (u32(bytes, i) == 0x06054B50L) {
+                val commentLen = u16(bytes, i + 20)
+                if (i + 22 + commentLen == bytes.size) {
+                    eocd = i
+                    break
+                }
+            }
+        }
+        if (eocd < 0) return ZipScan.Error("Invalid or corrupted archive")
+        val entryCount = u16(bytes, eocd + 10)
+        val cdSize = u32(bytes, eocd + 12)
+        val cdOffset = u32(bytes, eocd + 16)
+        if (entryCount == 0) return ZipScan.Error("Archive has no entries")
+        if (entryCount > MAX_ENTRIES) return ZipScan.Error("Too many archive entries")
+        if (cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > bytes.size.toLong()) {
+            return ZipScan.Error("Invalid or corrupted archive")
+        }
+        var pos = cdOffset.toInt()
+        var seen = 0
+        while (seen < entryCount) {
+            if (pos < 0 || pos + 46 > bytes.size || u32(bytes, pos) != 0x02014B50L) {
+                return ZipScan.Error("Invalid or corrupted archive")
+            }
+            val flags = u16(bytes, pos + 8)
+            val method = u16(bytes, pos + 10)
+            if (flags and 0x1 != 0) return ZipScan.Error("Encrypted archives are not supported")
+            if (method != 0 && method != 8) return ZipScan.Error("Unsupported compression method")
+            val nameLen = u16(bytes, pos + 28)
+            val extraLen = u16(bytes, pos + 30)
+            val commentLen = u16(bytes, pos + 32)
+            pos += 46 + nameLen + extraLen + commentLen
+            seen++
+        }
+        return ZipScan.Ok(entryCount)
+    }
+
+    private fun u16(bytes: ByteArray, offset: Int): Int {
+        return (bytes[offset].toInt() and 0xFF) or
+            ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+    }
+
+    private fun u32(bytes: ByteArray, offset: Int): Long {
+        return (u16(bytes, offset).toLong()) or
+            (u16(bytes, offset + 2).toLong() shl 16)
     }
 
     companion object {

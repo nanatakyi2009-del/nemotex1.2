@@ -264,18 +264,11 @@ fun ThemeScreen(
                             Text("Includes wallpaper (${preview.wallpaperWidth}x${preview.wallpaperHeight})")
                         }
                         if (state.importDuplicate) {
-                            Text("A preset with this name already exists.", color = MaterialTheme.colorScheme.error)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = { viewModel.onImportRenameChange(state.importRenameInput) },
-                                    label = { Text("Rename") },
-                                )
-                            }
+                            Text("A preset with this name already exists. Choose Rename, Overwrite or Skip.", color = MaterialTheme.colorScheme.error)
                             androidx.compose.material3.OutlinedTextField(
                                 value = state.importRenameInput,
                                 onValueChange = viewModel::onImportRenameChange,
-                                label = { Text("New name") },
+                                label = { Text("New name for Rename") },
                                 singleLine = true,
                             )
                         }
@@ -303,7 +296,18 @@ fun ThemeScreen(
         AlertDialog(
             onDismissRequest = viewModel::cancelPrivacyWarning,
             title = { Text("Privacy warning") },
-            text = { Text("This preset includes a personal wallpaper image. Sharing or exporting it will include that image. Continue?") },
+            text = {
+                val includesWallpaper = state.presets.firstOrNull { it.id == state.privacyWarningTargetId }
+                    ?.wallpaperId
+                    ?.let { id -> state.wallpapers.any { it.id == id } } == true
+                Text(
+                    if (includesWallpaper) {
+                        "This preset includes a personal wallpaper image. Sharing or exporting it will include that image. Continue?"
+                    } else {
+                        "Exporting or sharing will include this preset's name and theme settings. Continue?"
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(onClick = viewModel::confirmPrivacyWarning) { Text("Continue") }
             },
