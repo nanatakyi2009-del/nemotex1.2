@@ -209,16 +209,20 @@ model EmailToken {
   @@index([userId, type])
 }
 
-/// Device token used to send push notifications through FCM.
+/// Device token used to send push notifications through FCM. Each token
+/// belongs to the signed-in user and to the device that registered it.
 model PushToken {
   token     String         @id
   userId    String         @db.Uuid
+  deviceId  String         @db.Uuid
   platform  DevicePlatform @default(ANDROID)
   createdAt DateTime       @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([deviceId])
 }
 
 model Profile {
@@ -245,8 +249,9 @@ model Device {
   lastSeenAt DateTime       @default(now())
   createdAt  DateTime       @default(now())
 
-  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  sessions Session[]
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions   Session[]
+  pushTokens PushToken[]
 
   @@index([userId])
 }
