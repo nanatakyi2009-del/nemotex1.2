@@ -3,11 +3,87 @@ import { sign } from 'node:crypto';
 import { DevicePlatform } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
+export const MESSAGE_CHANNEL_ID = 'messages';
+export const DEFAULT_PUSH_TTL_SECONDS = 24 * 60 * 60;
+
 export interface PushMessage {
   token: string;
   title: string;
   body: string;
   data: Record<string, string>;
+  /** Android notification channel id. Defaults to the message channel. */
+  channelId?: string;
+  /** Notification tag and collapse key. Defaults to the conversation tag. */
+  tag?: string;
+  collapseKey?: string;
+  ttlSeconds?: number;
+}
+
+/**
+ * Builds the FCM HTTP v1 message body. Message pushes carry a stable tag and
+ * collapse key per conversation, a TTL and private lock-screen visibility.
+ */
+export function buildFcmMessage(message: PushMessage): Record<string, unknown> {
+  const conversationId = message.data.conversationId;
+  const defaultTag = conversationId ? `conversation-${conversationId}` : undefined;
+  const tag = message.tag ?? defaultTag;
+  const collapseKey = message.collapseKey ?? tag;
+  const android: Record<string, unknown> = {
+    priority: 'HIGH',
+    ttl: `${message.ttlSeconds ?? DEFAULT_PUSH_TTL_SECONDS}s`,
+  };
+  if (collapseKey) android.collapse_key = collapseKey;
+  const notification: Record<string, unknown> = {
+    channel_id: message.channelId ?? MESSAGE_CHANNEL_ID,
+    visibility: 'PRIVATE',
+  };
+  if (tag) notification.tag = tag;
+  android.notification = notification;
+  return {
+    token: message.token,
+    notification: { title: message.title, body: message.body },
+    data: message.data,
+    android,
+  };
+}
+
+/**
+ * True only when FCM says the registration token is no longer usable. A
+ * generic INVALID_ARGUMENT (for example a bad payload) must not delete tokens.
+ */
+export function isUnregisteredFcmError(status: number, body: string): boolean {
+  if (status === 404) return true;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return status === 400 && /UNREGISTERED/.test(body);
+  }
+  const root = parsed as { error?: Record<string, unknown> } | null;
+  const error = root?.error;
+  if (!error) return false;
+  if (error.status === 'NOT_FOUND') return true;
+  const details = Array.isArray(error.details) ? error.details : [];
+  for (const item of details) {
+    if (!item || typeof item !== 'object') continue;
+    const detail = item as {
+      errorCode?: string;
+      fieldViolations?: Array<{ field?: string }>;
+    };
+    if (detail.errorCode === 'UNREGISTERED') return true;
+    if (
+      detail.errorCode === 'INVALID_ARGUMENT' &&
+      Array.isArray(detail.fieldViolations) &&
+      detail.fieldViolations.some((violation) => violation?.field === 'message.token')
+    ) {
+      return true;
+    }
+  }
+  return (
+    status === 400 &&
+    typeof error.message === 'string' &&
+    /registration token is not a valid/i.test(error.message)
+  );
 }
 
 export interface PushResult {
@@ -99,20 +175,12 @@ export class FcmPushTransport implements PushTransport {
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          message: {
-            token: message.token,
-            notification: { title: message.title, body: message.body },
-            data: message.data,
-            android: { priority: 'HIGH' },
-          },
-        }),
+        body: JSON.stringify({ message: buildFcmMessage(message) }),
       });
       if (response.ok) return { token: message.token, ok: true, unregistered: false };
       const text = await response.text().catch(() => '');
       this.logger.warn(`FCM rejected a message: ${response.status} ${text}`);
-      const unregistered =
-        response.status === 404 || text.includes('UNREGISTERED') || text.includes('INVALID_ARGUMENT');
+      const unregistered = isUnregisteredFcmError(response.status, text);
       return { token: message.token, ok: false, unregistered };
     } catch (error) {
       this.logger.warn(
@@ -136,6 +204,8 @@ export interface NotifyMessageInput {
   preview: string;
   /** Participants who should be notified, sender excluded by the caller. */
   recipientUserIds: string[];
+  /** Devices with an open real-time socket; only these tokens skip push. */
+  skipDeviceIds?: string[];
 }
 
 @Injectable()
@@ -147,11 +217,22 @@ export class PushService {
     @Optional() @Inject(PUSH_TRANSPORT) private readonly transport: PushTransport | null,
   ) {}
 
-  async register(userId: string, token: string, platform: DevicePlatform): Promise<void> {
-    await this.prisma.pushToken.upsert({
-      where: { token },
-      create: { token, userId, platform },
-      update: { userId, platform },
+  async register(
+    userId: string,
+    deviceId: string,
+    token: string,
+    platform: DevicePlatform,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      // A device has one current push token. Drop rotated tokens on this device.
+      await tx.pushToken.deleteMany({
+        where: { userId, deviceId, NOT: { token } },
+      });
+      await tx.pushToken.upsert({
+        where: { token },
+        create: { token, userId, deviceId, platform },
+        update: { userId, deviceId, platform },
+      });
     });
   }
 
@@ -172,7 +253,7 @@ export class PushService {
     if (!this.transport || input.recipientUserIds.length === 0) return 0;
     const tokens = await this.prisma.pushToken.findMany({
       where: { userId: { in: input.recipientUserIds }, NOT: { userId: input.senderId } },
-      select: { token: true, userId: true },
+      select: { token: true, userId: true, deviceId: true },
     });
     if (tokens.length === 0) return 0;
 
@@ -181,7 +262,11 @@ export class PushService {
       where: { userId: { in: input.recipientUserIds } },
     });
     const byUser = new Map(settings.map((row) => [row.userId, row]));
-    const enabledTokens = tokens.filter((row) => byUser.get(row.userId)?.pushEnabled ?? true);
+    const skipDevices = new Set(input.skipDeviceIds ?? []);
+    const enabledTokens = tokens.filter(
+      (row) =>
+        (byUser.get(row.userId)?.pushEnabled ?? true) && !skipDevices.has(row.deviceId),
+    );
     if (enabledTokens.length === 0) return 0;
 
     const title =
@@ -202,6 +287,7 @@ export class PushService {
       const previewAllowed = settingsRow?.previewEnabled ?? true;
       // Stealth Mode hides both the sender name and the message text.
       const stealth = settingsRow?.stealthEnabled ?? false;
+      const tag = `conversation-${input.conversationId}`;
       const result = await this.transport.send({
         token: row.token,
         title: stealth ? 'NEMOTEX' : title,
@@ -210,6 +296,10 @@ export class PushService {
           type: 'message.new',
           conversationId: input.conversationId,
         },
+        channelId: MESSAGE_CHANNEL_ID,
+        tag,
+        collapseKey: tag,
+        ttlSeconds: DEFAULT_PUSH_TTL_SECONDS,
       });
       if (result.ok) sent += 1;
       if (result.unregistered) {

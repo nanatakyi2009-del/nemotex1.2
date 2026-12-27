@@ -20,6 +20,7 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 
 interface TrackedSocket extends WebSocket {
   isAlive?: boolean;
+  deviceId?: string;
 }
 
 /**
@@ -88,6 +89,19 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     return sockets !== undefined && sockets.size > 0;
   }
 
+  /** Device ids that currently have an open WebSocket for this user. */
+  connectedDeviceIds(userId: string): string[] {
+    const sockets = this.connections.get(userId);
+    if (!sockets) return [];
+    const ids = new Set<string>();
+    for (const socket of sockets) {
+      if (socket.readyState === WebSocket.OPEN && socket.deviceId) {
+        ids.add(socket.deviceId);
+      }
+    }
+    return [...ids];
+  }
+
   private async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     let pathname: string;
     try {
@@ -104,22 +118,25 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     const header = req.headers.authorization;
     const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
     let userId: string;
+    let deviceId: string;
     try {
       if (!token) throw new Error('Missing token');
       const payload = await this.auth.verifyAccessToken(token);
       userId = payload.sub;
+      deviceId = payload.did;
     } catch {
       rejectUpgrade(socket, 401, 'Unauthorized');
       return;
     }
 
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      this.register(userId, ws as TrackedSocket);
+      this.register(userId, deviceId, ws as TrackedSocket);
     });
   }
 
-  private register(userId: string, ws: TrackedSocket): void {
+  private register(userId: string, deviceId: string, ws: TrackedSocket): void {
     ws.isAlive = true;
+    ws.deviceId = deviceId;
     let set = this.connections.get(userId);
     if (!set) {
       set = new Set();
