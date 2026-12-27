@@ -609,7 +609,7 @@ export class MessagingService {
       .catch(() => undefined);
   }
 
-  /** Sends push notifications to offline participants for a new message. */
+  /** Sends push notifications to participants whose devices are not connected. */
   private async notifyPush(
     senderId: string,
     conversationId: string,
@@ -619,10 +619,13 @@ export class MessagingService {
     participants: string[],
   ): Promise<void> {
     if (!this.push.isEnabled()) return;
-    const offline = participants.filter(
-      (id) => id !== senderId && !this.realtime.isUserConnected(id),
-    );
-    if (offline.length === 0) return;
+    const recipients = participants.filter((id) => id !== senderId);
+    if (recipients.length === 0) return;
+    // A connected device gets the real-time event. Other devices of the same
+    // user still get push; one open socket must not silence the account.
+    const skipDeviceIds = [
+      ...new Set(recipients.flatMap((id) => this.realtime.connectedDeviceIds(id))),
+    ];
     const sender = await this.prisma.user.findUnique({
       where: { id: senderId },
       include: { profile: true },
@@ -647,7 +650,8 @@ export class MessagingService {
       conversationType: type,
       conversationTitle: title,
       preview,
-      recipientUserIds: offline,
+      recipientUserIds: recipients,
+      skipDeviceIds,
     });
   }
 
