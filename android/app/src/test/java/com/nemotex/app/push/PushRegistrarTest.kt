@@ -197,4 +197,38 @@ class PushRegistrarTest {
         assertEquals(emptyList<String>(), api.unregistered)
         assertEquals("fcm-token-1", store.read().pendingToken)
     }
+
+    @Test
+    fun failedUnregisterLeavesPendingRetryInsteadOfActiveRegistration() = runTest {
+        registrar.register("fcm-token-1")
+        api.unregisterError = ApiException(500, "Server error")
+
+        registrar.onSignOut()
+
+        // The local install is no longer marked registered, so it cannot keep
+        // using the stale token; the pending entry drives a later retry.
+        assertNull(store.read().registeredToken)
+        assertEquals("fcm-token-1", store.read().pendingToken)
+        assertEquals("user-1", store.read().pendingUserId)
+
+        api.unregisterError = null
+        registrar.reconcile("fcm-token-2")
+        assertEquals(listOf("fcm-token-1"), api.unregistered)
+        assertNull(store.read().pendingToken)
+        assertEquals("fcm-token-2", store.read().registeredToken)
+    }
+
+    @Test
+    fun signOutDoesNotUnregisterAnotherAccountsToken() = runTest {
+        store.write(
+            PushRegistrationState(registeredToken = "other-token", registeredUserId = "user-2"),
+        )
+        session.userId = "user-1"
+
+        registrar.onSignOut()
+
+        assertEquals(emptyList<String>(), api.unregistered)
+        assertNull(store.read().registeredToken)
+        assertNull(store.read().pendingToken)
+    }
 }
