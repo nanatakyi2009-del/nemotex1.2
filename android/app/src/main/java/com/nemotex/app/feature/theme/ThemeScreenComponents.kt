@@ -13,6 +13,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -328,6 +330,7 @@ fun WallpaperLibraryDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PresetCard(state: ThemeUiState, viewModel: ThemeViewModel, onImport: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -340,18 +343,23 @@ fun PresetCard(state: ThemeUiState, viewModel: ThemeViewModel, onImport: () -> U
                 Text("No saved presets")
             } else {
                 state.presets.forEach { preset ->
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(preset.name, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = { viewModel.applyPreset(preset.id) }) { Text("Apply") }
-                        OutlinedButton(onClick = { viewModel.updatePreset(preset.id) }) { Text("Update") }
-                        OutlinedButton(onClick = { viewModel.showRenameDialog(preset.id) }) { Text("Rename") }
-                        OutlinedButton(onClick = { viewModel.deletePreset(preset.id) }) { Text("Delete") }
-                        OutlinedButton(onClick = { viewModel.requestExport(preset.id) }) { Text("Export") }
-                        OutlinedButton(onClick = { viewModel.requestShare(preset.id) }) { Text("Share") }
+                        Text(preset.name, style = MaterialTheme.typography.titleSmall)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            OutlinedButton(onClick = { viewModel.applyPreset(preset.id) }) { Text("Apply") }
+                            OutlinedButton(onClick = { viewModel.updatePreset(preset.id) }) { Text("Update") }
+                            OutlinedButton(onClick = { viewModel.showRenameDialog(preset.id) }) { Text("Rename") }
+                            OutlinedButton(onClick = { viewModel.deletePreset(preset.id) }) { Text("Delete") }
+                            OutlinedButton(onClick = { viewModel.requestExport(preset.id) }) { Text("Export") }
+                            OutlinedButton(onClick = { viewModel.requestShare(preset.id) }) { Text("Share") }
+                        }
                     }
                 }
             }
