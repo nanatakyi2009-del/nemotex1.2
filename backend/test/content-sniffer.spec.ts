@@ -167,6 +167,16 @@ describe('content sniffer', () => {
     expect(sniffContent(buf)).toBeNull();
   });
 
+  it('rejects undersized ftyp payload', () => {
+    const buf = Buffer.concat([box('ftyp', Buffer.from('M4A ')), box('moov', box('trak', box('mdia', hdlr('soun'))))]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
+  it('rejects duplicate moov boxes', () => {
+    const buf = Buffer.concat([ftyp('isom'), moov(['soun']), moov(['soun'])]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
   // New tests for final parser corrections
   it('classifies audio-only file with extended-size boxes', () => {
     const buf = Buffer.concat([ftyp('isom'), extMoov(['soun'])]);

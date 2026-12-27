@@ -247,6 +247,7 @@ class VoicePlayer(private val context: Context) {
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
             if (!requestAudioFocus()) {
                 abandonAudioFocus()
+                runCatching { file.delete() }
                 return@withContext false
             }
             try {

@@ -237,7 +237,14 @@ export function sniffContent(buffer: Buffer): SniffedMedia | null {
   if (ascii(buffer, 4, 8) === 'ftyp') {
     const boxes = parseTopLevelBoxes(buffer);
     if (!boxes) return null;
-    const moov = boxes.find((b) => b.type === 'moov');
+    if (boxes.length === 0 || boxes[0].type !== 'ftyp') return null;
+    // ftyp payload: major brand (4) + minor version (4)
+    if (boxes[0].contentEnd - boxes[0].contentStart < 8) return null;
+    const majorBrand = ascii(buffer, boxes[0].contentStart, boxes[0].contentStart + 4);
+    if (!/^[A-Za-z0-9 ]{4}$/.test(majorBrand)) return null;
+    const moovBoxes = boxes.filter((b) => b.type === 'moov');
+    if (moovBoxes.length !== 1) return null;
+    const moov = moovBoxes[0];
     if (!moov) return null;
     const { hasVideo, hasAudio, ok } = inspectTracks(buffer, moov);
     if (!ok) return null;
