@@ -344,3 +344,15 @@ cd backend
 npm run prisma:migrate
 npm run start     # API at http://localhost:3000/v1, web client at http://localhost:3000/
 ```
+
+## M2 - Theme import, export and sharing (implemented)
+
+- Package format: `.nemotextheme` ZIP with `manifest.json` and optional `wallpaper.webp`.
+- Export and share use a user-initiated privacy warning and show a progress state.
+- Import validates the ZIP structure, checks CRC values, rejects encrypted archives, unsupported methods, duplicate or unexpected entries, path traversal and size limits while streaming.
+- Wallpapers are validated as real WebP files with dimension limits. Imported file names and IDs are never trusted; new UUIDs are generated.
+- Duplicate preset names offer explicit Rename, Overwrite or Skip choices.
+- Imports are transactional: metadata is committed first, the replaced wallpaper is removed only after success, and failures roll back files, presets, wallpapers and preferences.
+- Selected preset references stay valid after overwrite, and wallpapers used by other presets or preferences are kept.
+- Wallpaper thumbnails decode bounds first, downsample and run on a background dispatcher.
+- Unit tests cover package validation, round trips, rollback, duplicate resolution and export/share flows. Compose UI tests cover theme preview and the privacy warning dialog.

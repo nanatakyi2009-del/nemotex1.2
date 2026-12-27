@@ -1,7 +1,9 @@
 package com.nemotex.app.feature.theme
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.runtime.LaunchedEffect
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -59,6 +61,8 @@ import com.nemotex.app.data.theme.AnimationIntensity
 import com.nemotex.app.data.theme.ThemeCatalog
 import com.nemotex.app.data.theme.ThemeCategory
 import com.nemotex.app.data.theme.ThemeController
+import com.nemotex.app.data.theme.ThemeImportPreview
+import com.nemotex.app.data.theme.ThemeImportResolution
 import com.nemotex.app.data.theme.ThemeMode
 import com.nemotex.app.ui.components.NemoScreen
 
@@ -71,6 +75,42 @@ fun ThemeScreen(
     val viewModel: ThemeViewModel = viewModel(factory = ThemeViewModel.Factory(themeController))
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.importFromFile(uri)
+    }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val id = viewModel.state.value.pendingExportPresetId
+            if (id != null) viewModel.exportToUri(uri, id)
+        }
+    }
+
+    val pendingExport = state.pendingExportPresetId
+    LaunchedEffect(pendingExport) {
+        if (pendingExport != null) {
+            val preset = viewModel.state.value.presets.firstOrNull { it.id == pendingExport }
+            val suggested = (preset?.name ?: "theme") + ".nemotextheme"
+            exportLauncher.launch(suggested)
+        }
+    }
+
+    val pendingShare = state.pendingShareUri
+    LaunchedEffect(pendingShare) {
+        if (pendingShare != null) {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, pendingShare)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share theme"))
+            viewModel.clearPendingShare()
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -120,7 +160,7 @@ fun ThemeScreen(
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             })
 
-            PresetCard(state, viewModel)
+            PresetCard(state, viewModel, onImport = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream")) })
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = viewModel::apply, modifier = Modifier.weight(1f)) { Text("Apply") }
@@ -207,292 +247,88 @@ fun ThemeScreen(
             },
         )
     }
-}
 
-@Composable
-private fun CategoryRow(selected: ThemeCategory, onSelect: (ThemeCategory) -> Unit) {
-    Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        ThemeCategory.values().forEach { category ->
-            FilterChip(
-                selected = selected == category,
-                onClick = { onSelect(category) },
-                label = { Text(category.name.lowercase().replaceFirstChar { it.uppercase() }) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun ThemeGrid(
-    category: ThemeCategory,
-    selectedThemeId: String,
-    onSelect: (String) -> Unit,
-    onPreview: (String) -> Unit,
-) {
-    val themes = remember(category) {
-        ThemeCatalog.themes.filter { theme ->
-            category == ThemeCategory.ALL || theme.category == category
-        }.distinctBy { it.id }
-    }
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
-        modifier = Modifier.height(240.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(themes, key = { it.id }) { theme ->
-            ThemeCard(
-                theme = theme,
-                selected = theme.id == selectedThemeId,
-                onClick = { onSelect(theme.id) },
-                onPreview = { onPreview(theme.id) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun ThemeCard(
-    theme: com.nemotex.app.data.theme.ThemeDefinition,
-    selected: Boolean,
-    onClick: () -> Unit,
-    onPreview: () -> Unit,
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = if (selected) {
-            androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            null
-        },
-    ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ThemePreview(definition = theme, dark = true)
-            Text(theme.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                theme.category.name.lowercase().replaceFirstChar { it.uppercase() },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = onPreview) { Text("Preview") }
-        }
-    }
-}
-
-@Composable
-private fun ThemePreview(
-    definition: com.nemotex.app.data.theme.ThemeDefinition,
-    dark: Boolean,
-) {
-    val tokens = if (dark) definition.darkTokens else definition.lightTokens
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(1.6f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(tokens.background, tokens.surface, tokens.primary),
-                ),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            tokens.listColors().forEach { color ->
-                Box(modifier = Modifier.size(18.dp).clip(RoundedCornerShape(9.dp)).background(color))
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppScreenPreview(
-    definition: com.nemotex.app.data.theme.ThemeDefinition,
-    dark: Boolean,
-) {
-    val tokens = if (dark) definition.darkTokens else definition.lightTokens
-    Surface(
-        color = tokens.background,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().height(180.dp),
-    ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Chats", color = tokens.onBackground, style = MaterialTheme.typography.titleSmall)
-            Surface(color = tokens.surface, shape = RoundedCornerShape(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(tokens.primary),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Alice", color = tokens.onSurface, style = MaterialTheme.typography.bodyMedium)
-                        Text("Hey there", color = tokens.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Surface(color = tokens.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
-                    Text("Hi!", color = tokens.onSurfaceVariant, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                }
-                Surface(color = tokens.primary, shape = RoundedCornerShape(12.dp)) {
-                    Text("Hello", color = tokens.onPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                }
-            }
-            Surface(color = tokens.surface, shape = RoundedCornerShape(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Notifications", color = tokens.onSurface, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(tokens.primary),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsCard(state: ThemeUiState, viewModel: ThemeViewModel) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Appearance mode", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ThemeMode.values().forEach { mode ->
-                    FilterChip(
-                        selected = state.preferences.mode == mode,
-                        onClick = { viewModel.selectMode(mode) },
-                        label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) },
-                    )
-                }
-            }
-            Text("Animation", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AnimationIntensity.values().forEach { intensity ->
-                    FilterChip(
-                        selected = state.preferences.animationIntensity == intensity,
-                        onClick = { viewModel.selectIntensity(intensity) },
-                        label = { Text(intensity.name.lowercase().replaceFirstChar { it.uppercase() }) },
-                    )
-                }
-            }
-            Text(
-                "Selected theme: ${ThemeCatalog.byId(state.preferences.selectedThemeId)?.name ?: state.preferences.selectedThemeId}",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-    }
-}
-
-@Composable
-private fun WallpaperCard(state: ThemeUiState, viewModel: ThemeViewModel, onImport: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Wallpaper", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { viewModel.showWallpaperLibrary(true) }) { Text("Library") }
-                OutlinedButton(onClick = onImport) { Text("Import") }
-                OutlinedButton(onClick = { viewModel.selectWallpaper(null) }) { Text("None") }
-            }
-            state.preferences.wallpaperId?.let { id ->
-                Text("Selected wallpaper: $id", style = MaterialTheme.typography.bodySmall)
-            }
-        }
-    }
-}
-
-@Composable
-private fun WallpaperLibraryDialog(
-    state: ThemeUiState,
-    viewModel: ThemeViewModel,
-    themeController: ThemeController,
-    onImport: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = { viewModel.showWallpaperLibrary(false) },
-        title = { Text("Wallpaper library") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.wallpapers.isEmpty()) {
-                    Text("No imported wallpapers")
-                }
-                state.wallpapers.forEach { wallpaper ->
-                    val thumbnail by produceState<android.graphics.Bitmap?>(
-                        initialValue = null,
-                        key1 = wallpaper.fileName,
-                    ) {
-                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            runCatching { themeController.loadWallpaperThumbnail(wallpaper.fileName, 96) }.getOrNull()
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { viewModel.selectWallpaper(wallpaper.id) },
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val thumbnailBitmap = thumbnail
-                        if (thumbnailBitmap != null) {
-                            Image(
-                                bitmap = thumbnailBitmap.asImageBitmap(),
-                                contentDescription = null,
-                                modifier = Modifier.size(48.dp),
+    if (state.showImportPreview) {
+        val preview = state.importPreview
+        if (preview != null) {
+            AlertDialog(
+                onDismissRequest = viewModel::cancelImport,
+                title = { Text("Import theme") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Name: ${preview.presetName}")
+                        Text("Base theme: ${preview.baseThemeName}")
+                        if (preview.baseThemeFallback) {
+                            Text(
+                                "The original base theme \"${preview.originalBaseThemeId}\" is not available. The default theme ${preview.baseThemeName} will be used.",
+                                color = MaterialTheme.colorScheme.error,
                             )
                         }
-                        Text(wallpaper.fileName)
+                        Text("Mode: ${preview.mode.name.lowercase().replaceFirstChar { it.uppercase() }}")
+                        Text("Animation: ${preview.animationIntensity.name.lowercase().replaceFirstChar { it.uppercase() }}")
+                        if (preview.hasWallpaper) {
+                            Text("Includes wallpaper (${preview.wallpaperWidth}x${preview.wallpaperHeight})")
+                        }
+                        if (state.importDuplicate) {
+                            Text("A preset with this name already exists. Choose Rename, Overwrite or Skip.", color = MaterialTheme.colorScheme.error)
+                            androidx.compose.material3.OutlinedTextField(
+                                value = state.importRenameInput,
+                                onValueChange = viewModel::onImportRenameChange,
+                                label = { Text("New name for Rename") },
+                                singleLine = true,
+                            )
+                        }
                     }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onImport) { Text("Import") }
-        },
-        dismissButton = {
-            TextButton(onClick = { viewModel.showWallpaperLibrary(false) }) { Text("Close") }
-        },
-    )
-}
-
-@Composable
-private fun PresetCard(state: ThemeUiState, viewModel: ThemeViewModel) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Presets", style = MaterialTheme.typography.titleMedium)
-            if (state.presets.isEmpty()) {
-                Text("No saved presets")
-            } else {
-                state.presets.forEach { preset ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(preset.name, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = { viewModel.applyPreset(preset.id) }) { Text("Apply") }
-                        OutlinedButton(onClick = { viewModel.updatePreset(preset.id) }) { Text("Update") }
-                        OutlinedButton(onClick = { viewModel.showRenameDialog(preset.id) }) { Text("Rename") }
-                        OutlinedButton(onClick = { viewModel.deletePreset(preset.id) }) { Text("Delete") }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (state.importDuplicate) {
+                            TextButton(onClick = { viewModel.confirmImport(ThemeImportResolution.SKIP) }) { Text("Skip") }
+                            TextButton(onClick = { viewModel.confirmImport(ThemeImportResolution.OVERWRITE) }) { Text("Overwrite") }
+                            TextButton(onClick = { viewModel.confirmImport(ThemeImportResolution.RENAME) }) { Text("Rename") }
+                        } else {
+                            TextButton(onClick = { viewModel.confirmImport(ThemeImportResolution.OVERWRITE) }) { Text("Import") }
+                        }
                     }
-                }
-            }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::cancelImport) { Text("Cancel") }
+                },
+            )
         }
+    }
+
+    if (state.showPrivacyWarning) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelPrivacyWarning,
+            title = { Text("Privacy warning") },
+            text = {
+                val includesWallpaper = state.presets.firstOrNull { it.id == state.privacyWarningTargetId }
+                    ?.wallpaperId
+                    ?.let { id -> state.wallpapers.any { it.id == id } } == true
+                Text(
+                    if (includesWallpaper) {
+                        "This preset includes a personal wallpaper image. Sharing or exporting it will include that image. Continue?"
+                    } else {
+                        "Exporting or sharing will include this preset's name and theme settings. Continue?"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmPrivacyWarning) { Text("Continue") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelPrivacyWarning) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (state.importInProgress) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Working") },
+            text = { Text("Please wait...") },
+            confirmButton = {},
+        )
     }
 }
