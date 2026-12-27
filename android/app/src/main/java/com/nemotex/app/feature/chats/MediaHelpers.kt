@@ -78,12 +78,14 @@ class VoiceRecorder(private val context: Context) {
         cleanupStaleRecordings()
         val dir = File(context.cacheDir, "media").apply { mkdirs() }
         val file = File(dir, "record-${System.currentTimeMillis()}.m4a")
+        var recorderInstance: MediaRecorder? = null
         return try {
             val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
             } else {
                 MediaRecorder()
             }
+            recorderInstance = r
             r.setAudioSource(MediaRecorder.AudioSource.MIC)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -113,6 +115,7 @@ class VoiceRecorder(private val context: Context) {
             recordingStartedAt = System.currentTimeMillis()
             true
         } catch (_: Exception) {
+            runCatching { recorderInstance?.release() }
             runCatching { recorder?.release() }
             recorder = null
             file.delete()
@@ -173,6 +176,7 @@ class VoicePlayer(private val context: Context) {
     private var player: MediaPlayer? = null
     private var audioFile: File? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var legacyAudioFocusListener: AudioManager.OnAudioFocusChangeListener? = null
     private val audioManager: AudioManager =
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var onDoneCallback: (() -> Unit)? = null
@@ -216,15 +220,17 @@ class VoicePlayer(private val context: Context) {
             audioFocusRequest = req
             audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         } else {
+            val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+                if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                    focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                ) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { finishPlayback() }
+                }
+            }
+            legacyAudioFocusListener = listener
             @Suppress("DEPRECATION")
             audioManager.requestAudioFocus(
-                { focusChange ->
-                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
-                        focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-                    ) {
-                        android.os.Handler(android.os.Looper.getMainLooper()).post { finishPlayback() }
-                    }
-                },
+                listener,
                 AudioManager.STREAM_MUSIC,
                 AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
             ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
@@ -235,8 +241,11 @@ class VoicePlayer(private val context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(null)
+            legacyAudioFocusListener?.let { listener ->
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(listener)
+            }
+            legacyAudioFocusListener = null
         }
         audioFocusRequest = null
     }
