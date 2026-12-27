@@ -36,8 +36,10 @@ import com.nemotex.app.data.remote.HttpPushApi
 import com.nemotex.app.data.remote.HttpSafetyApi
 import com.nemotex.app.data.remote.PushApi
 import com.nemotex.app.data.remote.SafetyApi
+import com.nemotex.app.push.ConversationVisibility
 import com.nemotex.app.push.FirebasePush
 import com.nemotex.app.push.PushRegistrar
+import com.nemotex.app.push.SharedPreferencesPushTokenStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,7 +71,11 @@ class AppContainer(context: Context) {
     val wallpaperManager = WallpaperManager(appContext)
     val themeController = ThemeController(themePreferencesStore, wallpaperManager, appContext)
     private val pushApi: PushApi = HttpPushApi(apiClient)
-    private val pushRegistrar = PushRegistrar(pushApi, authRepository)
+    private val pushRegistrar = PushRegistrar(
+        pushApi,
+        authRepository,
+        SharedPreferencesPushTokenStore(appContext),
+    )
     private val chatSocket: ChatSocket = OkHttpChatSocket(
         url = realtimeUrl(BuildConfig.API_BASE_URL),
         http = OkHttpClient.Builder()
@@ -119,13 +125,33 @@ class AppContainer(context: Context) {
         }
         callRepository.start()
         // Remove the push token before the session ends, while the token is still valid.
-        authRepository.setBeforeLogout { pushRegistrar.onSignOut() }
+        authRepository.setBeforeLogout {
+            pushRegistrar.onSignOut()
+            FirebasePush.cancelAllNotifications(appContext)
+            ConversationVisibility.clear()
+        }
         if (FirebasePush.isConfigured()) {
             appScope.launch {
                 authRepository.state.collect { state ->
-                    if (state is AuthState.SignedIn) {
-                        val token = FirebasePush.currentToken(appContext) ?: return@collect
-                        pushRegistrar.register(token)
+                    when (state) {
+                        is AuthState.SignedIn -> {
+                            val token = FirebasePush.currentToken(appContext) ?: return@collect
+                            pushRegistrar.reconcile(token)
+                        }
+                        AuthState.SignedOut -> {
+                            FirebasePush.cancelAllNotifications(appContext)
+                            ConversationVisibility.clear()
+                        }
+                        AuthState.Loading -> Unit
+                    }
+                }
+            }
+        } else {
+            appScope.launch {
+                authRepository.state.collect { state ->
+                    if (state is AuthState.SignedOut) {
+                        FirebasePush.cancelAllNotifications(appContext)
+                        ConversationVisibility.clear()
                     }
                 }
             }

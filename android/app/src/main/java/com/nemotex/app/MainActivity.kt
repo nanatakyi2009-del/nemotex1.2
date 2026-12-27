@@ -1,5 +1,6 @@
 package com.nemotex.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -11,13 +12,19 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import com.nemotex.app.navigation.NemotexNavHost
+import com.nemotex.app.push.NotificationTap
+import com.nemotex.app.push.PendingNotificationTarget
 import com.nemotex.app.ui.theme.NemotexTheme
 
 class MainActivity : ComponentActivity() {
+    private val notificationTarget = PendingNotificationTarget()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        notificationTarget.onNotificationOpened(NotificationTap.conversationId(intent))
         val container = (application as NemotexApplication).container
         setContent {
+            val pendingConversation by notificationTarget.id.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val preferences by container.themeController.preferences.collectAsState()
             val wallpapers by container.themeController.wallpapers.collectAsState()
@@ -36,9 +43,17 @@ class MainActivity : ComponentActivity() {
                         onDeviceAssistant = container.onDeviceAssistant,
                         safetyRepository = container.safetyRepository,
                         themeController = container.themeController,
+                        pendingConversationId = pendingConversation,
+                        onPendingConversationHandled = notificationTarget::consume,
                     )
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        notificationTarget.onNotificationOpened(NotificationTap.conversationId(intent))
     }
 }

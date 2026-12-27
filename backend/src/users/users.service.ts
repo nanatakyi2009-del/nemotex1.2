@@ -226,6 +226,7 @@ export class UsersService {
         where: { userId, deviceId, revokedAt: null },
         data: { revokedAt: now },
       }),
+      this.prisma.pushToken.deleteMany({ where: { userId, deviceId } }),
     ]);
   }
 }

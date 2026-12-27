@@ -248,6 +248,7 @@ export class AuthService {
           where: { userId: reused.userId, revokedAt: null },
           data: { revokedAt: new Date() },
         });
+        await this.prisma.pushToken.deleteMany({ where: { userId: reused.userId } });
       }
       throw new UnauthorizedException('Invalid refresh token');
     }
@@ -261,6 +262,7 @@ export class AuthService {
         where: { userId: session.userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      await this.prisma.pushToken.deleteMany({ where: { userId: session.userId } });
       throw new UnauthorizedException('Invalid refresh token');
     }
     if (session.expiresAt.getTime() <= Date.now()) {
@@ -393,14 +395,24 @@ export class AuthService {
         where: { userId: user.id, revokedAt: null },
         data: { revokedAt: new Date() },
       }),
+      this.prisma.pushToken.deleteMany({ where: { userId: user.id } }),
       this.prisma.emailToken.deleteMany({ where: { userId: user.id, type: 'RESET_PASSWORD' } }),
     ]);
   }
 
-  async logout(userId: string, sessionId: string): Promise<void> {
-    await this.prisma.session.updateMany({
-      where: { id: sessionId, userId, revokedAt: null },
-      data: { revokedAt: new Date() },
+  /** Ends this session and removes this device's push tokens when no session stays active. */
+  async logout(userId: string, sessionId: string, deviceId: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.session.updateMany({
+        where: { id: sessionId, userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      const remaining = await tx.session.count({
+        where: { userId, deviceId, revokedAt: null, expiresAt: { gt: new Date() } },
+      });
+      if (remaining === 0) {
+        await tx.pushToken.deleteMany({ where: { userId, deviceId } });
+      }
     });
   }
 

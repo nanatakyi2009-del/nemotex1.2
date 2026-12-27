@@ -1,6 +1,7 @@
 package com.nemotex.app.push
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -26,7 +27,8 @@ import kotlin.coroutines.resume
  * them the app still works; it just does not register a push token.
  */
 object FirebasePush {
-    private const val CHANNEL_ID = "messages"
+    const val MESSAGE_CHANNEL_ID = "messages"
+    const val CALL_CHANNEL_ID = "calls"
 
     fun isConfigured(): Boolean =
         BuildConfig.FCM_PROJECT_ID.isNotEmpty() &&
@@ -35,6 +37,8 @@ object FirebasePush {
             BuildConfig.FCM_SENDER_ID.isNotEmpty()
 
     fun init(context: Context) {
+        // Create the channels even when push is off, so Android settings stay stable.
+        createChannels(context)
         if (!isConfigured()) return
         if (FirebaseApp.getApps(context).isEmpty()) {
             val options = FirebaseOptions.Builder()
@@ -45,18 +49,44 @@ object FirebasePush {
                 .build()
             FirebaseApp.initializeApp(context, options)
         }
-        createChannel(context)
     }
 
-    private fun createChannel(context: Context) {
+    /** Creates message and call channels. Existing channels keep the user's choices. */
+    fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            context.getString(R.string.notification_channel_messages),
-            NotificationManager.IMPORTANCE_HIGH,
+        ensureChannel(
+            manager,
+            context,
+            MESSAGE_CHANNEL_ID,
+            R.string.notification_channel_messages,
+            R.string.notification_channel_messages_desc,
         )
+        ensureChannel(
+            manager,
+            context,
+            CALL_CHANNEL_ID,
+            R.string.notification_channel_calls,
+            R.string.notification_channel_calls_desc,
+        )
+    }
+
+    private fun ensureChannel(
+        manager: NotificationManager,
+        context: Context,
+        id: String,
+        nameRes: Int,
+        descriptionRes: Int,
+    ) {
+        if (manager.getNotificationChannel(id) != null) return
+        val channel = NotificationChannel(
+            id,
+            context.getString(nameRes),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = context.getString(descriptionRes)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
         manager.createNotificationChannel(channel)
     }
 
@@ -70,35 +100,63 @@ object FirebasePush {
         }
     }
 
-    /** Shows a notification when the app has notification permission. */
+    /** Shows a notification when permission is granted and the chat is not open. */
     fun showMessage(context: Context, title: String, body: String, conversationId: String?) {
+        if (!NotificationPermission.notificationsEnabled(context)) return
+        // Explicit check for Android lint; the helper above also verifies this.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
-        createChannel(context)
+        val validConversationId = NotificationTap.validConversationId(conversationId)
+        if (ConversationVisibility.isVisible(validConversationId)) return
+        createChannels(context)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (conversationId != null) putExtra("conversationId", conversationId)
+            if (validConversationId != null) {
+                putExtra(NotificationTap.EXTRA_CONVERSATION_ID, validConversationId)
+            }
         }
-        val notificationId = conversationId?.hashCode() ?: System.currentTimeMillis().toInt()
+        val notificationId = validConversationId?.hashCode() ?: System.currentTimeMillis().toInt()
         val pending = PendingIntent.getActivity(
             context,
             notificationId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_nemotex)
+        val notification = NotificationCompat.Builder(context, MESSAGE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_nemotex)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(pending)
             .build()
+        val tag = validConversationId?.let { conversationTag(it) }
         runCatching {
-            NotificationManagerCompat.from(context).notify(notificationId, notification)
+            val manager = NotificationManagerCompat.from(context)
+            if (tag != null) {
+                manager.notify(tag, notificationId, notification)
+            } else {
+                manager.notify(notificationId, notification)
+            }
         }
     }
+
+    /** Removes the notification of one conversation, for example when its chat opens. */
+    fun cancelConversation(context: Context, conversationId: String) {
+        val valid = NotificationTap.validConversationId(conversationId) ?: return
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(conversationTag(valid), valid.hashCode())
+        }
+    }
+
+    /** Removes every notification. Used on sign-out so old accounts leave no state. */
+    fun cancelAllNotifications(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancelAll() }
+    }
+
+    private fun conversationTag(conversationId: String): String = "conversation-$conversationId"
 }

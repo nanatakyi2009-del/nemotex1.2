@@ -609,7 +609,7 @@ export class MessagingService {
       .catch(() => undefined);
   }
 
-  /** Sends push notifications to offline participants for a new message. */
+  /** Sends push notifications to participants whose devices are not connected. */
   private async notifyPush(
     senderId: string,
     conversationId: string,
@@ -619,10 +619,10 @@ export class MessagingService {
     participants: string[],
   ): Promise<void> {
     if (!this.push.isEnabled()) return;
-    const offline = participants.filter(
-      (id) => id !== senderId && !this.realtime.isUserConnected(id),
-    );
-    if (offline.length === 0) return;
+    const recipients = participants.filter((id) => id !== senderId);
+    if (recipients.length === 0) return;
+    // Foreground devices still receive push; an open WebSocket is not proof that
+    // this conversation is visible, so the Android client decides suppression.
     const sender = await this.prisma.user.findUnique({
       where: { id: senderId },
       include: { profile: true },
@@ -647,7 +647,7 @@ export class MessagingService {
       conversationType: type,
       conversationTitle: title,
       preview,
-      recipientUserIds: offline,
+      recipientUserIds: recipients,
     });
   }
 

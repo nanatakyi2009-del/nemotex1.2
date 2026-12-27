@@ -55,6 +55,43 @@ Copy `backend/.env.example` to `backend/.env` for local development and set:
 - `MEDIA_DIR`: a private persistent directory or mounted volume.
 - Optional provider configuration documented in `.env.example`.
 
+## Push notifications (Firebase Cloud Messaging)
+
+Push is optional. Without configuration the app still works and does not
+register a token. To turn push on, use the same Firebase project on the phone
+build and on the backend.
+
+Backend deployment setting:
+
+- `FCM_SERVICE_ACCOUNT_JSON`: the Firebase service-account JSON, as one line.
+  The server signs FCM HTTP v1 requests with it. Never put this value in the
+  Android app, Gradle files or source control. Without it the server stores
+  tokens but sends no push.
+
+Android build values (Gradle properties or GitHub Actions secrets):
+
+- `nemotexFcmProjectId` / secret `NEMOTEX_FCM_PROJECT_ID`
+- `nemotexFcmAppId` / secret `NEMOTEX_FCM_APP_ID`
+- `nemotexFcmApiKey` / secret `NEMOTEX_FCM_API_KEY`
+- `nemotexFcmSenderId` / secret `NEMOTEX_FCM_SENDER_ID`
+
+When all four values are set, the app creates the `messages` and `calls`
+notification channels, registers its FCM token for the signed-in user, and
+removes the token on sign-out. Android 13 and newer also ask for
+`POST_NOTIFICATIONS` at runtime. The token is tied to the device from the
+session. Logout, device revocation and password reset remove the device's
+tokens on the server.
+
+Background and terminated-app notifications need a physical device with
+Google Play services. Message pushes use the `messages` channel, a per-chat
+tag and collapse key, a 24-hour TTL, and private lock-screen visibility.
+Stealth Mode and message preview settings are applied on the server before
+the payload is sent.
+
+Required Android Firebase options are client values, not secrets in the
+service-account sense, but keep them out of source control. Never add a
+service-account JSON to the APK.
+
 ## Production media storage
 
 The current storage implementation is a private local filesystem. It is suitable
