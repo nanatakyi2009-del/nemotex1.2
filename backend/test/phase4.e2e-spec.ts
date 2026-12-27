@@ -55,12 +55,7 @@ const PNG_BYTES = Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
   Buffer.from('fake png payload for tests'),
 ]);
-const M4A_BYTES = Buffer.concat([
-  Buffer.from([0x00, 0x00, 0x00, 0x18]),
-  Buffer.from('ftypM4A '),
-  Buffer.from([0x00, 0x00, 0x00, 0x00]),
-  Buffer.from('voice payload'),
-]);
+const M4A_BYTES = Buffer.from('00000010667479704d344120000000000000002d6d6f6f76000000257472616b0000001d6d6469610000001568646c720000000000000000736f756e00', 'hex');
 const PDF_BYTES = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n');
 
 function nextEvent(

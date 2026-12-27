@@ -11,6 +11,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -110,6 +112,63 @@ class ApiClient(
                         throw ApiException(response.code, message)
                     }
                     response.body?.bytes() ?: ByteArray(0)
+                }
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: IOException) {
+                logNetworkFailure("GET", path, error, token != null)
+                throw error
+            }
+        }
+
+    /** Streams a download into a file instead of loading it all into memory. */
+    suspend fun downloadToFile(path: String, token: String, destination: File, maxBytes: Long = 25L * 1024 * 1024): File =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder()
+                .url(baseUrl + path.trimStart('/'))
+                .header("Authorization", "Bearer $token")
+                .get()
+            try {
+                http.newCall(builder.build()).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val text = response.body?.string().orEmpty()
+                        val message = errorMessage(text, response.code)
+                        logHttpError("GET", path, response.code, message, token != null)
+                        throw ApiException(response.code, message)
+                    }
+                    val body = response.body ?: throw IOException("Empty response body")
+                    destination.parentFile?.mkdirs()
+                    val part = File(destination.parentFile, destination.name + ".part")
+                    try {
+                        body.byteStream().use { input ->
+                            FileOutputStream(part).use { output ->
+                                val buffer = ByteArray(8192)
+                                var total = 0L
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    total += read
+                                    if (total > maxBytes) {
+                                        throw ApiException(413, "File is too large")
+                                    }
+                                    output.write(buffer, 0, read)
+                                }
+                                output.flush()
+                            }
+                        }
+                        if (part.exists()) {
+                            if (destination.exists()) destination.delete()
+                            if (!part.renameTo(destination)) {
+                                part.copyTo(destination, overwrite = true)
+                                part.delete()
+                            }
+                        }
+                    } catch (error: Exception) {
+                        part.delete()
+                        destination.delete()
+                        throw error
+                    }
+                    destination
                 }
             } catch (error: ApiException) {
                 throw error

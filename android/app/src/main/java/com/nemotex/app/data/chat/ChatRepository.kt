@@ -1,5 +1,7 @@
 package com.nemotex.app.data.chat
 
+import java.io.File
+
 import com.nemotex.app.data.auth.AuthState
 import com.nemotex.app.data.auth.SessionProvider
 import com.nemotex.app.data.local.ConversationCheckpoint
@@ -380,6 +382,10 @@ class ChatRepository(
     /** Downloads an attachment's bytes. The server checks access rights. */
     suspend fun downloadAttachment(attachmentId: String): ByteArray =
         tokens.withToken { token -> api.downloadMedia(token, attachmentId) }
+
+    /** Downloads an attachment into a file without loading it all into memory. */
+    suspend fun downloadAttachmentToFile(attachmentId: String, destination: File): File =
+        tokens.withToken { token -> api.downloadMediaToFile(token, attachmentId, destination) }
 
     suspend fun listMembers(conversationId: String): List<MemberDto> =
         tokens.withToken { token -> api.members(token, conversationId) }

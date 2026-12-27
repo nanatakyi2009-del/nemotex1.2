@@ -1,6 +1,7 @@
 package com.nemotex.app.data.remote
 
 import kotlinx.serialization.builtins.ListSerializer
+import java.io.File
 import java.net.URLEncoder
 
 /** Messaging and media endpoints from docs/api/openapi.yaml. */
@@ -50,6 +51,7 @@ interface ChatApi {
         data: ByteArray,
     ): AttachmentDto
     suspend fun downloadMedia(accessToken: String, attachmentId: String): ByteArray
+    suspend fun downloadMediaToFile(accessToken: String, attachmentId: String, destination: File): File
     suspend fun deleteMedia(accessToken: String, attachmentId: String)
 }
 
@@ -216,6 +218,9 @@ class HttpChatApi(private val client: ApiClient) : ChatApi {
 
     override suspend fun downloadMedia(accessToken: String, attachmentId: String): ByteArray =
         client.getBytes("media/$attachmentId", accessToken)
+
+    override suspend fun downloadMediaToFile(accessToken: String, attachmentId: String, destination: File): File =
+        client.downloadToFile("media/$attachmentId", accessToken, destination)
 
     override suspend fun deleteMedia(accessToken: String, attachmentId: String) {
         client.delete("media/$attachmentId", token = accessToken)

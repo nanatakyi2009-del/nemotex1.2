@@ -278,6 +278,12 @@ private class FakeChatApi : ChatApi {
 
     override suspend fun downloadMedia(accessToken: String, attachmentId: String): ByteArray = mediaBytes
 
+    override suspend fun downloadMediaToFile(accessToken: String, attachmentId: String, destination: java.io.File): java.io.File {
+        destination.parentFile?.mkdirs()
+        destination.writeBytes(mediaBytes)
+        return destination
+    }
+
     override suspend fun deleteMedia(accessToken: String, attachmentId: String) = Unit
 
     override suspend fun messages(
