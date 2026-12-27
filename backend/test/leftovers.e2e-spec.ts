@@ -455,13 +455,17 @@ describe('Phase 2 and 3 leftovers: edit/delete, email codes, push (e2e)', () => 
       data: { type: 'message.new', conversationId },
     });
 
-    // Once Bob is connected, no push is sent for the next message.
+    // Once Bob is connected, he still gets a push: an open socket is not proof
+    // that this conversation is visible.
     const bobWs = await connectSocket(wsUrl, bob.tokens.accessToken);
     sockets.push(bobWs);
     await waitFor(() => true);
     await sendText(ada, conversationId, 'p-2', 'Hello online Bob');
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(push.sent).toHaveLength(1);
+    await waitFor(() => push.sent.length === 2);
+    expect(push.sent[1]).toMatchObject({
+      token: 'device-token-bob',
+      body: 'Hello online Bob',
+    });
 
     // Unknown or invalid tokens are removed after FCM reports them unregistered.
     await request(app.getHttpServer())
@@ -475,7 +479,7 @@ describe('Phase 2 and 3 leftovers: edit/delete, email codes, push (e2e)', () => 
     await new Promise((resolve) => setTimeout(resolve, 100));
     push.unregisteredTokens.add('device-token-bob');
     await sendText(ada, conversationId, 'p-3', 'One more');
-    await waitFor(() => push.sent.length === 2);
+    await waitFor(() => push.sent.length === 3);
     await waitUntil(async () => (await prisma.pushToken.count()) === 0);
     expect(await prisma.pushToken.count()).toBe(0);
   });
