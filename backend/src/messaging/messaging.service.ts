@@ -621,11 +621,8 @@ export class MessagingService {
     if (!this.push.isEnabled()) return;
     const recipients = participants.filter((id) => id !== senderId);
     if (recipients.length === 0) return;
-    // A connected device gets the real-time event. Other devices of the same
-    // user still get push; one open socket must not silence the account.
-    const skipDeviceIds = [
-      ...new Set(recipients.flatMap((id) => this.realtime.connectedDeviceIds(id))),
-    ];
+    // Foreground devices still receive push; an open WebSocket is not proof that
+    // this conversation is visible, so the Android client decides suppression.
     const sender = await this.prisma.user.findUnique({
       where: { id: senderId },
       include: { profile: true },
@@ -651,7 +648,6 @@ export class MessagingService {
       conversationTitle: title,
       preview,
       recipientUserIds: recipients,
-      skipDeviceIds,
     });
   }
 
