@@ -75,6 +75,9 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
     )
     val state: StateFlow<ThemeUiState> = _state.asStateFlow()
 
+    /** Test seam: dispatcher for file and storage work. */
+    internal var ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+
     init {
         controller.wallpaperManager.cleanupOrphans(
             referencedIds = setOfNotNull(
@@ -395,35 +398,36 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
     fun importFromFile(uri: Uri) {
         viewModelScope.launch {
             _state.update { it.copy(importInProgress = true, importError = null) }
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(ioDispatcher) {
                 controller.context.contentResolver.openInputStream(uri)?.use { input ->
                     ThemeImporter(controller.context).parse(input)
                 } ?: ThemeImportResult.Error("Cannot read file")
             }
             when (result) {
-                is ThemeImportResult.Preview -> {
-                    val preview = result.preview
-                    val duplicate = _state.value.presets.any {
-                        it.name.equals(preview.presetName, ignoreCase = true)
-                    }
-                    _state.update {
-                        it.copy(
-                            showImportPreview = true,
-                            importPreview = preview,
-                            importDuplicate = duplicate,
-                            importExistingPresetName = if (duplicate) preview.presetName else null,
-                            importRenameInput = preview.presetName,
-                            importInProgress = false,
-                            importError = null,
-                        )
-                    }
-                }
+                is ThemeImportResult.Preview -> presentImportPreview(result.preview)
                 is ThemeImportResult.Error -> {
                     _state.update {
                         it.copy(importInProgress = false, importError = result.message)
                     }
                 }
             }
+        }
+    }
+
+    internal fun presentImportPreview(preview: ThemeImportPreview) {
+        val duplicate = _state.value.presets.any {
+            it.name.equals(preview.presetName, ignoreCase = true)
+        }
+        _state.update {
+            it.copy(
+                showImportPreview = true,
+                importPreview = preview,
+                importDuplicate = duplicate,
+                importExistingPresetName = if (duplicate) preview.presetName else null,
+                importRenameInput = preview.presetName,
+                importInProgress = false,
+                importError = null,
+            )
         }
     }
 
@@ -444,31 +448,37 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
         _state.update { it.copy(importRenameInput = value) }
     }
 
+    internal enum class ImportStage { WRITE_WALLPAPER, SAVE_WALLPAPERS, SAVE_PRESETS, SAVE_PREFERENCES }
+
+    /** Test seam: invoked before each transaction stage. */
+    internal var importFailureHook: ((ImportStage) -> Unit)? = null
+
+    private data class ImportOutcome(
+        val skipped: Boolean,
+        val newPreset: CustomThemePreset?,
+        val presets: List<CustomThemePreset>,
+        val wallpapers: List<WallpaperAsset>,
+        val uiPreferences: ThemePreferences,
+        val storePreferences: ThemePreferences,
+    )
+
     fun confirmImport(resolution: ThemeImportResolution) {
-        val preview = _state.value.importPreview ?: return
-        val current = _state.value
+        val snapshot = _state.value
+        val preview = snapshot.importPreview ?: return
         viewModelScope.launch {
-            _state.update { it.copy(importInProgress = true) }
-            val result = withContext(Dispatchers.IO) {
-                commitImport(preview, resolution, current.importRenameInput)
+            _state.update { it.copy(importInProgress = true, importError = null) }
+            val result = withContext(ioDispatcher) {
+                runCatching { commitImport(snapshot, preview, resolution, snapshot.importRenameInput) }
             }
-            result.onSuccess { newPreset ->
+            result.onSuccess { outcome ->
                 _state.update { state ->
-                    val presets = if (newPreset == null) {
-                        state.presets
-                    } else {
-                        state.presets + newPreset
-                    }
-                    val wallpapers = if (newPreset != null && preview.hasWallpaper) {
-                        controller.wallpapers.value
-                    } else {
-                        state.wallpapers
-                    }
                     state.copy(
-                        presets = presets,
-                        originalPresets = presets,
-                        wallpapers = wallpapers,
-                        originalWallpapers = wallpapers,
+                        preferences = outcome.uiPreferences,
+                        originalPreferences = outcome.storePreferences,
+                        presets = outcome.presets,
+                        originalPresets = outcome.presets,
+                        wallpapers = outcome.wallpapers,
+                        originalWallpapers = outcome.wallpapers,
                         showImportPreview = false,
                         importPreview = null,
                         importDuplicate = false,
@@ -476,12 +486,8 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
                         importRenameInput = "",
                         importInProgress = false,
                         importError = null,
-                        message = if (newPreset == null) "Import skipped" else "Theme imported",
+                        message = if (outcome.skipped) "Import skipped" else "Theme imported",
                     )
-                }
-                if (newPreset != null) {
-                    controller.savePresets(_state.value.presets)
-                    controller.saveWallpapers(_state.value.wallpapers)
                 }
             }.onFailure { error ->
                 _state.update {
@@ -492,141 +498,185 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
     }
 
     private fun commitImport(
+        snapshot: ThemeUiState,
         preview: ThemeImportPreview,
         resolution: ThemeImportResolution,
         renameInput: String,
-    ): Result<CustomThemePreset?> {
-        val current = _state.value
-        val duplicateExisting = current.presets.firstOrNull {
+    ): ImportOutcome {
+        val basePresets = snapshot.presets
+        val baseWallpapers = snapshot.wallpapers
+        val uiPreferences = snapshot.preferences
+        val storePreferences = controller.preferences.value
+        val storePresetsSnapshot = controller.presets.value
+        val storeWallpapersSnapshot = controller.wallpapers.value
+
+        val duplicateExisting = basePresets.firstOrNull {
             it.name.equals(preview.presetName, ignoreCase = true)
         }
-
         if (duplicateExisting != null && resolution == ThemeImportResolution.SKIP) {
-            return Result.success(null)
+            return ImportOutcome(
+                skipped = true,
+                newPreset = null,
+                presets = basePresets,
+                wallpapers = baseWallpapers,
+                uiPreferences = uiPreferences,
+                storePreferences = storePreferences,
+            )
         }
 
         val finalName = when {
             duplicateExisting != null && resolution == ThemeImportResolution.RENAME -> {
                 val trimmed = renameInput.trim()
-                if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("Enter a preset name"))
-                if (trimmed.length > 64) return Result.failure(IllegalArgumentException("Preset name is too long"))
-                if (current.presets.any { it.id != duplicateExisting.id && it.name.equals(trimmed, ignoreCase = true) }) {
-                    return Result.failure(IllegalArgumentException("That preset name already exists"))
+                if (trimmed.isEmpty()) throw IllegalArgumentException("Enter a preset name")
+                if (trimmed.length > 64) throw IllegalArgumentException("Preset name is too long")
+                if (trimmed.any { it.isISOControl() }) throw IllegalArgumentException("Preset name is invalid")
+                if (basePresets.any { it.id != duplicateExisting.id && it.name.equals(trimmed, ignoreCase = true) }) {
+                    throw IllegalArgumentException("That preset name already exists")
                 }
                 trimmed
             }
-            duplicateExisting != null && resolution == ThemeImportResolution.OVERWRITE -> preview.presetName
             else -> preview.presetName
         }
 
-        val originalPresets = current.presets
-        val originalWallpapers = current.wallpapers
-        controller.savePresets(originalPresets)
-        controller.saveWallpapers(originalWallpapers)
+        val overwriting = duplicateExisting != null && resolution == ThemeImportResolution.OVERWRITE
+        val oldPreset = if (overwriting) duplicateExisting else null
+        val oldWallpaperAsset = oldPreset?.wallpaperId?.let { id ->
+            baseWallpapers.firstOrNull { it.id == id } ?: storeWallpapersSnapshot.firstOrNull { it.id == id }
+        }
+        val remainingWallpaperCount = if (overwriting && oldWallpaperAsset != null) {
+            baseWallpapers.count { it.id != oldWallpaperAsset.id }
+        } else {
+            baseWallpapers.size
+        }
 
-        val createdFiles = mutableListOf<java.io.File>()
-        return try {
-            val wallpaperAsset: WallpaperAsset? = if (preview.hasWallpaper && preview.wallpaperBytes != null) {
-                if (current.wallpapers.size >= WallpaperManager.MAX_WALLPAPERS) {
+        val createdFiles = mutableListOf<File>()
+        try {
+            var newWallpaperAsset: WallpaperAsset? = null
+            if (preview.hasWallpaper && preview.wallpaperBytes != null) {
+                if (remainingWallpaperCount >= WallpaperManager.MAX_WALLPAPERS) {
                     throw IllegalStateException("Wallpaper limit reached")
                 }
                 val bytes = preview.wallpaperBytes
                 val id = UUID.randomUUID().toString()
                 val fileName = "$id.webp"
-                val dir = java.io.File(controller.context.filesDir, "themes/wallpapers").also { it.mkdirs() }
-                val target = java.io.File(dir, fileName)
-                val temp = java.io.File.createTempFile("import-", ".tmp", dir)
+                val dir = File(controller.context.filesDir, "themes/wallpapers").also { it.mkdirs() }
+                val temp = File.createTempFile("import-", ".tmp", dir)
                 createdFiles.add(temp)
+                hook(ImportStage.WRITE_WALLPAPER)
                 java.io.FileOutputStream(temp).use { it.write(bytes) }
+                val target = File(dir, fileName)
                 if (!temp.renameTo(target)) throw IllegalStateException("Cannot save wallpaper")
                 createdFiles.remove(temp)
                 createdFiles.add(target)
-                WallpaperAsset(
+                newWallpaperAsset = WallpaperAsset(
                     id = id,
                     fileName = fileName,
                     format = "webp",
                     width = preview.wallpaperWidth,
                     height = preview.wallpaperHeight,
                 )
-            } else {
-                null
-            }
-
-            val presetsAfterOverwrite = if (duplicateExisting != null && resolution == ThemeImportResolution.OVERWRITE) {
-                val oldAsset = current.wallpapers.firstOrNull { it.id == duplicateExisting.wallpaperId }
-                if (oldAsset != null) {
-                    val stillReferenced = current.preferences.wallpaperId == oldAsset.id ||
-                        current.presets.any { it.id != duplicateExisting.id && it.wallpaperId == oldAsset.id }
-                    if (!stillReferenced) {
-                        controller.wallpaperManager.deleteFile(oldAsset)
-                    }
-                }
-                current.presets.filterNot { it.id == duplicateExisting.id }
-            } else {
-                current.presets
             }
 
             val now = System.currentTimeMillis()
             val newPreset = CustomThemePreset(
-                id = UUID.randomUUID().toString(),
+                id = oldPreset?.id ?: UUID.randomUUID().toString(),
                 name = finalName,
                 baseThemeId = preview.baseThemeId,
                 mode = preview.mode,
                 animationIntensity = preview.animationIntensity,
-                wallpaperId = wallpaperAsset?.id,
-                createdAt = now,
+                wallpaperId = newWallpaperAsset?.id,
+                createdAt = oldPreset?.createdAt ?: now,
                 updatedAt = now,
             )
 
-            val newPresets = presetsAfterOverwrite + newPreset
-            val newWallpapers = if (wallpaperAsset != null) current.wallpapers + wallpaperAsset else current.wallpapers
+            val newPresets = if (oldPreset != null) {
+                basePresets.map { if (it.id == oldPreset.id) newPreset else it }
+            } else {
+                basePresets + newPreset
+            }
 
-            controller.savePresets(newPresets)
-            controller.saveWallpapers(newWallpapers)
+            var newStorePreferences = storePreferences
+            var newUiPreferences = uiPreferences
+            if (oldPreset != null) {
+                if (newStorePreferences.selectedPresetId == oldPreset.id) {
+                    newStorePreferences = newStorePreferences.copy(wallpaperId = newPreset.wallpaperId)
+                }
+                if (newUiPreferences.selectedPresetId == oldPreset.id) {
+                    newUiPreferences = newUiPreferences.copy(wallpaperId = newPreset.wallpaperId)
+                }
+            }
 
-            _state.update { it.copy(presets = newPresets, wallpapers = newWallpapers) }
+            var newWallpapers = if (newWallpaperAsset != null) baseWallpapers + newWallpaperAsset else baseWallpapers
+            var oldAssetToDelete: WallpaperAsset? = null
+            if (oldPreset != null && oldWallpaperAsset != null && oldWallpaperAsset.id != newWallpaperAsset?.id) {
+                val stillReferenced = newPresets.any { it.wallpaperId == oldWallpaperAsset.id } ||
+                    newStorePreferences.wallpaperId == oldWallpaperAsset.id ||
+                    newUiPreferences.wallpaperId == oldWallpaperAsset.id
+                if (!stillReferenced) {
+                    newWallpapers = newWallpapers.filterNot { it.id == oldWallpaperAsset.id }
+                    oldAssetToDelete = oldWallpaperAsset
+                }
+            }
 
-            Result.success(newPreset)
-        } catch (e: Throwable) {
-            for (f in createdFiles) runCatching { f.delete() }
-            runCatching { controller.savePresets(originalPresets) }
-            runCatching { controller.saveWallpapers(originalWallpapers) }
-            _state.update { it.copy(presets = originalPresets, wallpapers = originalWallpapers) }
-            Result.failure(e)
+            // Commit metadata first. The replaced wallpaper file is deleted only after
+            // all writes succeed.
+            hook(ImportStage.SAVE_WALLPAPERS)
+            if (newWallpapers != baseWallpapers) controller.saveWallpapers(newWallpapers)
+            hook(ImportStage.SAVE_PRESETS)
+            if (newPresets != basePresets) controller.savePresets(newPresets)
+            hook(ImportStage.SAVE_PREFERENCES)
+            if (newStorePreferences != storePreferences) controller.savePreferences(newStorePreferences)
+
+            oldAssetToDelete?.let { runCatching { controller.wallpaperManager.deleteFile(it) } }
+
+            return ImportOutcome(
+                skipped = false,
+                newPreset = newPreset,
+                presets = newPresets,
+                wallpapers = newWallpapers,
+                uiPreferences = newUiPreferences,
+                storePreferences = newStorePreferences,
+            )
+        } catch (error: Throwable) {
+            // Roll back: delete only files created by this import, restore store and state.
+            for (file in createdFiles) runCatching { file.delete() }
+            runCatching { controller.savePresets(storePresetsSnapshot) }
+            runCatching { controller.saveWallpapers(storeWallpapersSnapshot) }
+            runCatching { controller.savePreferences(storePreferences) }
+            _state.update {
+                it.copy(
+                    preferences = uiPreferences,
+                    presets = basePresets,
+                    wallpapers = baseWallpapers,
+                )
+            }
+            throw error
         }
     }
 
+    private fun hook(stage: ImportStage) {
+        importFailureHook?.invoke(stage)
+    }
+
     fun requestExport(presetId: String) {
-        val preset = _state.value.presets.firstOrNull { it.id == presetId } ?: return
-        val hasWallpaper = preset.wallpaperId != null &&
-            _state.value.wallpapers.any { it.id == preset.wallpaperId }
-        if (hasWallpaper) {
-            _state.update {
-                it.copy(
-                    showPrivacyWarning = true,
-                    privacyWarningAction = "export",
-                    privacyWarningTargetId = presetId,
-                )
-            }
-        } else {
-            _state.update { it.copy(pendingExportPresetId = presetId) }
+        if (_state.value.presets.none { it.id == presetId }) return
+        _state.update {
+            it.copy(
+                showPrivacyWarning = true,
+                privacyWarningAction = "export",
+                privacyWarningTargetId = presetId,
+            )
         }
     }
 
     fun requestShare(presetId: String) {
-        val preset = _state.value.presets.firstOrNull { it.id == presetId } ?: return
-        val hasWallpaper = preset.wallpaperId != null &&
-            _state.value.wallpapers.any { it.id == preset.wallpaperId }
-        if (hasWallpaper) {
-            _state.update {
-                it.copy(
-                    showPrivacyWarning = true,
-                    privacyWarningAction = "share",
-                    privacyWarningTargetId = presetId,
-                )
-            }
-        } else {
-            doShare(presetId)
+        if (_state.value.presets.none { it.id == presetId }) return
+        _state.update {
+            it.copy(
+                showPrivacyWarning = true,
+                privacyWarningAction = "share",
+                privacyWarningTargetId = presetId,
+            )
         }
     }
 
@@ -650,26 +700,28 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
 
     private fun doShare(presetId: String) {
         viewModelScope.launch {
-            val uri = withContext(Dispatchers.IO) {
-                val preset = _state.value.presets.firstOrNull { it.id == presetId } ?: return@withContext null
-                val wallpaper = preset.wallpaperId?.let { id ->
-                    _state.value.wallpapers.firstOrNull { it.id == id }
+            val uri = runCatching {
+                withContext(ioDispatcher) {
+                    val preset = _state.value.presets.firstOrNull { it.id == presetId } ?: return@withContext null
+                    val wallpaper = preset.wallpaperId?.let { id ->
+                        _state.value.wallpapers.firstOrNull { it.id == id }
+                    }
+                    val includeWallpaper = wallpaper != null
+                    val dir = java.io.File(controller.context.cacheDir, "themes").also { it.mkdirs() }
+                    val file = java.io.File(dir, "share-${UUID.randomUUID()}.nemotextheme")
+                    val exporter = ThemeExporter(controller.context)
+                    val result = exporter.export(preset, wallpaper, includeWallpaper, file)
+                    if (result.isFailure) {
+                        runCatching { file.delete() }
+                        return@withContext null
+                    }
+                    FileProvider.getUriForFile(
+                        controller.context,
+                        "${controller.context.packageName}.files",
+                        file,
+                    )
                 }
-                val includeWallpaper = wallpaper != null
-                val dir = java.io.File(controller.context.cacheDir, "themes").also { it.mkdirs() }
-                val file = java.io.File(dir, "share-${UUID.randomUUID()}.nemotextheme")
-                val exporter = ThemeExporter(controller.context)
-                val result = exporter.export(preset, wallpaper, includeWallpaper, file)
-                if (result.isFailure) {
-                    runCatching { file.delete() }
-                    return@withContext null
-                }
-                FileProvider.getUriForFile(
-                    controller.context,
-                    "${controller.context.packageName}.files",
-                    file,
-                )
-            }
+            }.getOrNull()
             if (uri != null) {
                 _state.update { it.copy(pendingShareUri = uri) }
             } else {
@@ -685,7 +737,7 @@ class ThemeViewModel(private val controller: ThemeController) : ViewModel() {
     fun exportToUri(uri: Uri, presetId: String) {
         viewModelScope.launch {
             _state.update { it.copy(importInProgress = true) }
-            val ok = withContext(Dispatchers.IO) {
+            val ok = withContext(ioDispatcher) {
                 val preset = _state.value.presets.firstOrNull { it.id == presetId } ?: return@withContext false
                 val wallpaper = preset.wallpaperId?.let { id ->
                     _state.value.wallpapers.firstOrNull { it.id == id }
