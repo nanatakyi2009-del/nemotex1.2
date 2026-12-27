@@ -1,4 +1,4 @@
-import { sniffContent } from '../src/media/content-sniffer';
+import { sanitizeFileName, sniffContent } from '../src/media/content-sniffer';
 
 function box(type: string, content: Buffer): Buffer {
   const size = 8 + content.length;
@@ -108,6 +108,29 @@ describe('content sniffer', () => {
     expect(res).toMatchObject({ kind: 'VIDEO' });
   });
 
+  it('rejects M4A brand with an empty moov box', () => {
+    const buf = Buffer.concat([ftyp('M4A '), box('moov', Buffer.alloc(0))]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
+  it('rejects a malformed hdlr box', () => {
+    const buf = Buffer.concat([ftyp('M4A '), box('moov', box('trak', box('mdia', box('hdlr', Buffer.from([0])))))]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
+  it('rejects a missing handler', () => {
+    const buf = Buffer.concat([ftyp('M4A '), box('moov', box('trak', box('mdia', Buffer.alloc(0))))]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
+  it('rejects truncated nested boxes', () => {
+    const buf = Buffer.concat([
+      ftyp('M4A '),
+      box('moov', Buffer.concat([Buffer.from([0, 0, 0, 100, 0x74, 0x72, 0x61, 0x6b])])),
+    ]);
+    expect(sniffContent(buf)).toBeNull();
+  });
+
   it('rejects malformed file', () => {
     const buf = Buffer.from([0x00, 0x00, 0x00]);
     expect(sniffContent(buf)).toBeNull();
@@ -120,5 +143,27 @@ describe('content sniffer', () => {
   it('rejects truncated ftyp', () => {
     const buf = Buffer.from('ftyp');
     expect(sniffContent(buf)).toBeNull();
+  });
+});
+
+describe('sanitizeFileName', () => {
+  it('removes control characters', () => {
+    expect(sanitizeFileName('a\u0000b\u001fc.txt', 'fallback')).toBe('abc.txt');
+  });
+
+  it('strips leading dots', () => {
+    expect(sanitizeFileName('...secret.txt', 'fallback')).toBe('secret.txt');
+  });
+
+  it('handles Windows paths', () => {
+    expect(sanitizeFileName('C:\\folder\\file.txt', 'fallback')).toBe('file.txt');
+  });
+
+  it('handles Unix paths', () => {
+    expect(sanitizeFileName('/tmp/file.txt', 'fallback')).toBe('file.txt');
+  });
+
+  it('keeps ordinary filenames', () => {
+    expect(sanitizeFileName('photo 1.jpg', 'fallback')).toBe('photo 1.jpg');
   });
 });

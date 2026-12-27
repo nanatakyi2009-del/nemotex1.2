@@ -183,13 +183,13 @@ fun ChatScreen(
     }
     stopRecording = {
         val durationMs = (System.currentTimeMillis() - recordStartedAt).coerceAtLeast(0L)
-        val picked = recorder.stop()
         recording = false
         recordingElapsedMs = 0L
-        if (picked == null) {
-            viewModel.reportError(R.string.error_record_failed)
-        } else {
-            scope.launch(Dispatchers.IO) {
+        scope.launch(Dispatchers.IO) {
+            val picked = recorder.stop()
+            if (picked == null) {
+                withContext(Dispatchers.Main) { viewModel.reportError(R.string.error_record_failed) }
+            } else {
                 viewModel.sendAttachment(picked.bytes, picked.name, durationMs)
             }
         }

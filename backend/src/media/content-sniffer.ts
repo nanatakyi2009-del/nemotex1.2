@@ -185,7 +185,9 @@ export function sniffContent(buffer: Buffer): SniffedMedia | null {
       if (hasVideo) {
         return { kind: 'VIDEO', contentType: 'video/mp4', extension: 'mp4' };
       }
-      if (hasAudio || isAudioBrand) {
+      // An M4A/M4B brand cannot establish audio by itself when a moov box exists.
+      // Require a valid 'soun' handler for audio-only classification.
+      if (hasAudio) {
         return { kind: 'AUDIO', contentType: 'audio/mp4', extension: 'm4a' };
       }
       // Ambiguous or unknown -> reject safely
@@ -205,11 +207,11 @@ export function sniffContent(buffer: Buffer): SniffedMedia | null {
 /** Keeps a printable base name for display. The path is never used for storage. */
 export function sanitizeFileName(name: string | undefined, fallback: string): string {
   if (!name) return fallback;
-  const base = name.split(/[\\\\/]/).pop() ?? '';
+  const base = name.split(/[\\/]/).pop() ?? '';
   const cleaned = base
-    .replace(/[\\u0000-\\u001f\\u007f]/g, '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
     .replace(/[^A-Za-z0-9._ -]/g, '_')
-    .replace(/^\\.+/, '')
+    .replace(/^\.+/, '')
     .trim()
     .slice(0, 100);
   return cleaned.length > 0 ? cleaned : fallback;

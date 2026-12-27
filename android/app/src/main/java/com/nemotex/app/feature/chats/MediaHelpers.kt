@@ -124,7 +124,7 @@ class VoiceRecorder(private val context: Context) {
         if (recorder != null) (System.currentTimeMillis() - recordingStartedAt).coerceAtLeast(0L) else 0L
 
     /** Stops recording and returns the file. Returns null when the clip was too short. */
-    fun stop(): PickedFile? {
+    suspend fun stop(): PickedFile? {
         val r = recorder ?: return null
         val file = output
         recorder = null
@@ -135,8 +135,11 @@ class VoiceRecorder(private val context: Context) {
             file?.delete()
             return null
         }
-        val bytes = runCatching { file.readBytes() }.getOrNull()
-        file.delete()
+        val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val data = runCatching { file.readBytes() }.getOrNull()
+            file.delete()
+            data
+        }
         if (bytes == null || bytes.isEmpty()) return null
         return PickedFile("voice-${System.currentTimeMillis()}.m4a", bytes)
     }
@@ -174,6 +177,26 @@ class VoicePlayer(private val context: Context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var onDoneCallback: (() -> Unit)? = null
 
+    private fun releasePlayer(deleteFile: Boolean = true) {
+        player?.let { mp ->
+            runCatching { mp.stop() }
+            runCatching { mp.release() }
+        }
+        player = null
+        abandonAudioFocus()
+        if (deleteFile) {
+            audioFile?.let { runCatching { it.delete() } }
+        }
+        audioFile = null
+    }
+
+    private fun finishPlayback() {
+        val callback = onDoneCallback
+        onDoneCallback = null
+        releasePlayer(deleteFile = true)
+        callback?.invoke()
+    }
+
     private fun requestAudioFocus(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val attrs = AudioAttributes.Builder()
@@ -186,8 +209,7 @@ class VoicePlayer(private val context: Context) {
                     if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
                         focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                     ) {
-                        stop()
-                        onDoneCallback?.invoke()
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { finishPlayback() }
                     }
                 }
                 .build()
@@ -200,8 +222,7 @@ class VoicePlayer(private val context: Context) {
                     if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
                         focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                     ) {
-                        stop()
-                        onDoneCallback?.invoke()
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { finishPlayback() }
                     }
                 },
                 AudioManager.STREAM_MUSIC,
@@ -220,23 +241,15 @@ class VoicePlayer(private val context: Context) {
         audioFocusRequest = null
     }
 
-    suspend fun play(bytes: ByteArray, fileName: String, onDone: () -> Unit): Boolean {
-        val dir = File(context.cacheDir, "media").apply { mkdirs() }
-        val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "voice.m4a" }
-        val file = with(kotlinx.coroutines.Dispatchers.IO) {
-            val f = File(dir, "play-${System.nanoTime()}-$safe")
-            runCatching { f.writeBytes(bytes) }.getOrNull()
-            f
-        }
-        return playFile(file, onDone)
-    }
-
     suspend fun playFile(file: File, onDone: () -> Unit): Boolean {
         stop()
         if (!file.exists()) return false
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            if (!requestAudioFocus()) {
+                abandonAudioFocus()
+                return@withContext false
+            }
             try {
-                requestAudioFocus()
                 val mp = MediaPlayer()
                 mp.setAudioAttributes(
                     AudioAttributes.Builder()
@@ -249,12 +262,10 @@ class VoicePlayer(private val context: Context) {
                     prepared.start()
                 }
                 mp.setOnCompletionListener {
-                    stop()
-                    onDone()
+                    finishPlayback()
                 }
                 mp.setOnErrorListener { _, _, _ ->
-                    stop()
-                    onDone()
+                    finishPlayback()
                     true
                 }
                 player = mp
@@ -263,7 +274,7 @@ class VoicePlayer(private val context: Context) {
                 mp.prepareAsync()
                 true
             } catch (_: Exception) {
-                stop()
+                finishPlayback()
                 runCatching { file.delete() }
                 false
             }
@@ -271,15 +282,8 @@ class VoicePlayer(private val context: Context) {
     }
 
     fun stop() {
-        player?.let { mp ->
-            runCatching { mp.stop() }
-            runCatching { mp.release() }
-        }
-        player = null
-        abandonAudioFocus()
-        audioFile?.let { runCatching { it.delete() } }
-        audioFile = null
         onDoneCallback = null
+        releasePlayer(deleteFile = true)
     }
 }
 
