@@ -538,15 +538,13 @@ class CallRepository(
 
     private fun onLocalIce(candidate: IceCandidateDto) {
         val callId = session?.callId
-        // The engine tags candidates with the negotiation that produced them.
-        // Only when recovery is active and the engine left them untagged do we
-        // attach the current restart identity. Initial-call candidates keep
-        // null metadata and never inherit a stale restart.
-        val tagged = if (candidate.restartId == null && candidate.generation == null && isRestarting) {
-            candidate.copy(restartId = activeRestartId, generation = activeGeneration)
-        } else {
-            candidate
-        }
+        // The engine tags candidates with the negotiation that produced them via
+        // ufrag. Never inherit the active restart identity for an untagged
+        // candidate: an old or not-yet-registered candidate must not be
+        // mislabeled as the current restart. Untagged candidates are sent as-is
+        // (and ignored by the peer during an active restart) rather than being
+        // silently reassigned.
+        val tagged = candidate
         if (callId == null) {
             pendingLocalIce += tagged
             return
