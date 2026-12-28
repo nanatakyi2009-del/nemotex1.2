@@ -159,6 +159,14 @@ data class StartCallRequest(
 )
 
 @Serializable
+data class CallCallerDto(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val avatarUrl: String? = null,
+)
+
+@Serializable
 data class CallDto(
     val id: String,
     val conversationId: String,
@@ -169,6 +177,10 @@ data class CallDto(
     val createdAt: String,
     val answeredAt: String? = null,
     val endedAt: String? = null,
+    /** Present on call retrieval while the call is ringing. */
+    val sdpOffer: String? = null,
+    val caller: CallCallerDto? = null,
+    val ringingTimeoutMs: Long? = null,
 )
 
 @Serializable

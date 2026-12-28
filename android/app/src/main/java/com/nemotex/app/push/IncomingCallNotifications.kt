@@ -105,15 +105,9 @@ object IncomingCallNotifications {
             builder.setContentIntent(fullScreenPending)
         }
 
-        // Ringtone and vibration respect system settings.
-        val ringerMode = (context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager).ringerMode
-        if (ringerMode != android.media.AudioManager.RINGER_MODE_SILENT) {
-            builder.setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE))
-            if (ringerMode == android.media.AudioManager.RINGER_MODE_VIBRATE) {
-                builder.setVibrate(longArrayOf(0, 500, 500))
-            }
-        }
-
+        // Ringtone and vibration come from the incoming_calls channel (see
+        // FirebasePush.createChannels). Do not call setSound or setVibrate on
+        // the builder: on Android 8+ they do not change an existing channel.
         runCatching {
             NotificationManagerCompat.from(context).notify(callId, callNotificationId(callId), builder.build())
         }

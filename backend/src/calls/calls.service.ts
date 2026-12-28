@@ -10,7 +10,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../messaging/realtime.service';
-import { PushService } from '../push/push.service';
+import { PushService, ringingPushTtlSeconds } from '../push/push.service';
 import { assertCallsEnabled, CallConfig, CALL_CONFIG } from './calls.config';
 import { AnswerCallDto, CallKind, IceCandidateDto, StartCallDto } from './calls.dto';
 
@@ -28,7 +28,26 @@ export interface CallView {
   endedAt: Date | null;
 }
 
+export interface CallCaller {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+/**
+ * Detail view for one participant. The SDP offer is only present while the
+ * call is ringing, so a callee can accept after a missed socket event or a
+ * process restart without trusting any push payload.
+ */
+export interface CallDetailView extends CallView {
+  caller: CallCaller;
+  sdpOffer: string | null;
+  ringingTimeoutMs: number;
+}
+
 interface CallRecord extends CallView {
+  caller: CallCaller;
   offer: string;
   answer: string | null;
 }
@@ -84,6 +103,13 @@ export class CallsService {
     }
 
     const now = new Date();
+    const p = mine.user.profile;
+    const from: CallCaller = {
+      id: mine.user.id,
+      username: mine.user.username,
+      displayName: p?.displayName ?? mine.user.username,
+      avatarUrl: p?.avatarUrl ?? null,
+    };
     const call: CallRecord = {
       id: randomUUID(),
       conversationId: conversation.id,
@@ -94,18 +120,11 @@ export class CallsService {
       createdAt: now,
       answeredAt: null,
       endedAt: null,
+      caller: from,
       offer: dto.sdpOffer,
       answer: null,
     };
     this.calls.set(call.id, call);
-
-    const p = mine.user.profile;
-    const from = {
-      id: mine.user.id,
-      username: mine.user.username,
-      displayName: p?.displayName ?? mine.user.username,
-      avatarUrl: p?.avatarUrl ?? null,
-    };
     this.realtime.emitToUsers([callee.userId], {
       type: 'call.incoming',
       callId: call.id,
@@ -128,6 +147,7 @@ export class CallsService {
         callId: call.id,
         conversationId: call.conversationId,
         kind: call.kind,
+        ttlSeconds: ringingPushTtlSeconds(this.config.ringingTimeoutMs ?? 40_000),
         skipDeviceIds: skipDevices,
       })
       .catch(() => undefined);
@@ -192,8 +212,16 @@ export class CallsService {
     });
   }
 
-  get(userId: string, callId: string): CallView {
-    return toView(this.findForParticipant(userId, callId));
+  get(userId: string, callId: string): CallDetailView {
+    const call = this.findForParticipant(userId, callId);
+    return {
+      ...toView(call),
+      caller: { ...call.caller },
+      // Only participants reach this method, and the offer is only useful for a
+      // ringing call. Hide it once the call is answered, ended or declined.
+      sdpOffer: call.status === 'RINGING' ? call.offer : null,
+      ringingTimeoutMs: this.config.ringingTimeoutMs ?? 40_000,
+    };
   }
 
   private scheduleRingingTimeout(callId: string): void {

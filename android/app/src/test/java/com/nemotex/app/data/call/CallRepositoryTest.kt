@@ -6,7 +6,9 @@ import com.nemotex.app.data.auth.SessionProvider
 import com.nemotex.app.data.realtime.ChatSocket
 import com.nemotex.app.data.realtime.ChatSocketEvent
 import com.nemotex.app.data.remote.AnswerCallRequest
+import com.nemotex.app.data.remote.ApiException
 import com.nemotex.app.data.remote.CallApi
+import com.nemotex.app.data.remote.CallCallerDto
 import com.nemotex.app.data.remote.CallConfigDto
 import com.nemotex.app.data.remote.CallDto
 import com.nemotex.app.data.remote.CallIceRequest
@@ -27,6 +29,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -41,8 +44,18 @@ private class FakeCallApi : CallApi {
     val iceSent = mutableListOf<Triple<String, CallIceRequest, Unit>>()
     val declined = mutableListOf<String>()
     val ended = mutableListOf<String>()
+    val fetched = mutableListOf<String>()
+    var getResult: CallDto? = null
+    var getFailure: Exception? = null
+    var declineFailure: Exception? = null
 
     override suspend fun config(accessToken: String): CallConfigDto = configResult
+
+    override suspend fun get(accessToken: String, callId: String): CallDto {
+        fetched += callId
+        getFailure?.let { throw it }
+        return getResult ?: throw ApiException(404, "Call not found")
+    }
 
     override suspend fun start(accessToken: String, request: StartCallRequest): CallDto {
         started += request
@@ -80,6 +93,7 @@ private class FakeCallApi : CallApi {
     }
 
     override suspend fun decline(accessToken: String, callId: String) {
+        declineFailure?.let { throw it }
         declined += callId
     }
 
@@ -112,9 +126,16 @@ private class FakeCallSession : SessionProvider {
         ),
     )
 
-    override suspend fun <T> withToken(block: suspend (String) -> T): T = block("access-token")
+    var tokenFailure: Exception? = null
+    var userId: String? = "me"
+
+    override suspend fun <T> withToken(block: suspend (String) -> T): T {
+        tokenFailure?.let { throw it }
+        return block("access-token")
+    }
     override suspend fun freshToken(): String = "access-token"
-    override fun currentUserId(): String? = "me"
+    override fun currentUserId(): String? = userId
+    override suspend fun ensureUserId(): String? = userId
 }
 
 private class FakeCallMediaEngine : CallMediaEngine {
@@ -348,6 +369,145 @@ class CallRepositoryTest {
         assertEquals(CallState.Idle, repository.state.value)
         assertEquals(R.string.error_call_permissions, repository.errorRes.value)
         assertTrue(api.started.isEmpty())
+    }
+
+    private fun ringingCall(
+        callId: String = "call-9",
+        calleeId: String = "me",
+        status: String = "RINGING",
+        offer: String? = "offer-from-bob",
+        createdAt: String = java.time.Instant.now().toString(),
+        ringingTimeoutMs: Long = 40_000,
+    ) = CallDto(
+        id = callId,
+        conversationId = "conv-1",
+        kind = "AUDIO",
+        status = status,
+        callerId = "peer",
+        calleeId = calleeId,
+        createdAt = createdAt,
+        sdpOffer = offer,
+        caller = CallCallerDto("peer", "bob_builder", "Bob"),
+        ringingTimeoutMs = ringingTimeoutMs,
+    )
+
+    @Test
+    fun acceptFromNotificationRecoversWhenSocketEventWasMissed() = runTest {
+        api.getResult = ringingCall()
+        val repository = repository()
+
+        repository.acceptFromNotification("call-9")
+
+        assertEquals(listOf("call-9"), api.fetched)
+        val incoming = repository.state.value as CallState.Incoming
+        assertEquals("call-9", incoming.session.callId)
+        assertEquals("Bob", incoming.session.peerName)
+        assertEquals("offer-from-bob", incoming.sdpOffer)
+        assertEquals("call-9", repository.autoAcceptCallId.value)
+        assertEquals(0, engineCreated)
+
+        repository.consumeAutoAccept("call-9")
+        repository.accept()
+        assertEquals("offer-from-bob", engine.acceptedOffer)
+        assertTrue(repository.state.value is CallState.Active)
+        engine.localDescription!!("answer-sdp")
+        assertEquals("call-9", api.answers.single().first)
+        assertEquals("answer-sdp", api.answers.single().second.sdpAnswer)
+    }
+
+    @Test
+    fun acceptFromNotificationWorksInAFreshRepositoryAfterProcessRecreation() = runTest {
+        api.getResult = ringingCall(callId = "call-cold", offer = "offer-cold")
+        // A new repository has no WebSocket history at all.
+        val recreated = repository()
+        assertEquals(CallState.Idle, recreated.state.value)
+
+        recreated.acceptFromNotification("call-cold")
+
+        assertEquals("offer-cold", (recreated.state.value as CallState.Incoming).sdpOffer)
+        assertEquals(listOf("call-cold"), api.fetched)
+        assertEquals("call-cold", recreated.autoAcceptCallId.value)
+    }
+
+    @Test
+    fun acceptFromNotificationRejectsEndedDeclinedAcceptedAndExpiredCalls() = runTest {
+        val cases = listOf(
+            ringingCall(status = "ENDED"),
+            ringingCall(status = "DECLINED"),
+            ringingCall(status = "ACTIVE"),
+            ringingCall(offer = null),
+            ringingCall(createdAt = java.time.Instant.now().minusSeconds(120).toString()),
+            ringingCall(calleeId = "someone-else"),
+        )
+        for (call in cases) {
+            api.getResult = call
+            val repository = repository()
+
+            repository.acceptFromNotification(call.id)
+
+            assertEquals(CallState.Idle, repository.state.value)
+            assertEquals(R.string.error_call_unavailable, repository.errorRes.value)
+            assertEquals(0, engineCreated)
+            assertNull(repository.autoAcceptCallId.value)
+        }
+    }
+
+    @Test
+    fun acceptFromNotificationReportsMissingAuthAndExpiredSession() = runTest {
+        api.getResult = ringingCall()
+        val signedOut = repository()
+        tokens.userId = null
+
+        signedOut.acceptFromNotification("call-9")
+        assertEquals(CallState.Idle, signedOut.state.value)
+        assertEquals(R.string.error_session_expired, signedOut.errorRes.value)
+
+        tokens.userId = "me"
+        api.getFailure = ApiException(401, "Unauthorized")
+        val expired = repository()
+        expired.acceptFromNotification("call-9")
+        assertEquals(CallState.Idle, expired.state.value)
+        assertEquals(R.string.error_session_expired, expired.errorRes.value)
+    }
+
+    @Test
+    fun declineFromNotificationWorksWithoutIncomingStateAndDeduplicates() = runTest {
+        val repository = repository()
+        assertEquals(CallState.Idle, repository.state.value)
+
+        repository.declineFromNotification("call-9")
+        assertEquals(listOf("call-9"), api.declined)
+        assertEquals(CallState.Idle, repository.state.value)
+
+        // A second tap does not call the backend again.
+        repository.declineFromNotification("call-9")
+        assertEquals(listOf("call-9"), api.declined)
+    }
+
+    @Test
+    fun duplicateAcceptActionsOnlyAnswerOnce() = runTest {
+        api.getResult = ringingCall()
+        val repository = repository()
+        repository.acceptFromNotification("call-9")
+
+        repository.accept()
+        repository.accept()
+
+        assertEquals(1, engineCreated)
+        engine.localDescription!!("answer-sdp")
+        assertEquals(1, api.answers.size)
+    }
+
+    @Test
+    fun declineFromNotificationHandlesEndedCallAndExpiredSession() = runTest {
+        val repository = repository()
+        api.declineFailure = ApiException(409, "Call is not ringing")
+        repository.declineFromNotification("call-9")
+        assertEquals(null, repository.errorRes.value)
+
+        api.declineFailure = ApiException(401, "Unauthorized")
+        repository.declineFromNotification("call-10")
+        assertEquals(R.string.error_session_expired, repository.errorRes.value)
     }
 
     @Test

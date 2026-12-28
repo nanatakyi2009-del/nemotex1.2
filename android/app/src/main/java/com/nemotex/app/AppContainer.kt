@@ -114,11 +114,11 @@ class AppContainer(context: Context) {
     )
 
     init {
-        com.nemotex.app.calls.CallServiceBridge.acceptCall = { _ ->
-            appScope.launch { runCatching { callRepository.accept() } }
+        com.nemotex.app.calls.CallServiceBridge.acceptCall = { callId ->
+            appScope.launch { runCatching { callRepository.acceptFromNotification(callId) } }
         }
-        com.nemotex.app.calls.CallServiceBridge.declineCall = { _ ->
-            appScope.launch { runCatching { callRepository.decline() } }
+        com.nemotex.app.calls.CallServiceBridge.declineCall = { callId ->
+            appScope.launch { runCatching { callRepository.declineFromNotification(callId) } }
         }
         com.nemotex.app.calls.CallServiceBridge.endCall = {
             appScope.launch { runCatching { callRepository.hangUp() } }

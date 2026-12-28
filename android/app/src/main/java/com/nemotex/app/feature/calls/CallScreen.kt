@@ -50,6 +50,7 @@ fun CallScreen(
     val state by viewModel.callState.collectAsStateWithLifecycle()
     val muted by viewModel.muted.collectAsStateWithLifecycle()
     val errorRes by viewModel.errorRes.collectAsStateWithLifecycle()
+    val autoAcceptCallId by viewModel.autoAcceptCallId.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var asked by remember { mutableStateOf(false) }
     var permissionDenied by remember { mutableStateOf(false) }
@@ -64,10 +65,12 @@ fun CallScreen(
     ) { granted ->
         asked = true
         permissionDenied = !granted.values.all { it }
-        if (permissionDenied && state is CallState.Incoming) {
-            // Do not create capture or answer the call until the user grants
-            // every permission required for this call kind.
-            return@rememberLauncherForActivityResult
+        if (permissionDenied) return@rememberLauncherForActivityResult
+        val incoming = state as? CallState.Incoming
+        val target = autoAcceptCallId
+        if (incoming != null && target != null && incoming.session.callId == target && permissionsNowGranted(context, incoming.session.kind)) {
+            viewModel.consumeAutoAccept(target)
+            viewModel.accept(true)
         }
     }
 
@@ -82,6 +85,31 @@ fun CallScreen(
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) asked = true else permissionLauncher.launch(missing.toTypedArray())
+    }
+
+    // A notification Accept action opens this screen. Accept automatically
+    // once the call screen is visible and its capture permissions are granted.
+    LaunchedEffect(state, autoAcceptCallId) {
+        val incoming = state as? CallState.Incoming ?: return@LaunchedEffect
+        val target = autoAcceptCallId ?: return@LaunchedEffect
+        if (incoming.session.callId != target) return@LaunchedEffect
+        if (permissionsNowGranted(context, incoming.session.kind)) {
+            viewModel.consumeAutoAccept(target)
+            viewModel.accept(true)
+        } else {
+            val needed = buildList {
+                add(Manifest.permission.RECORD_AUDIO)
+                if (incoming.session.kind == "VIDEO") add(Manifest.permission.CAMERA)
+            }.filter {
+                ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (needed.isNotEmpty()) permissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    // Retry the foreground service start while the call screen is visible.
+    LaunchedEffect(state is CallState.Active) {
+        if (state is CallState.Active) viewModel.ensureForegroundService()
     }
 
     NemoScreen(
@@ -257,6 +285,16 @@ private fun VideoCallView(viewModel: CallViewModel, modifier: Modifier = Modifie
                 runCatching { localRenderer.release() }
             }
         }
+    }
+}
+
+private fun permissionsNowGranted(context: android.content.Context, kind: String): Boolean {
+    val needed = buildList {
+        add(Manifest.permission.RECORD_AUDIO)
+        if (kind == "VIDEO") add(Manifest.permission.CAMERA)
+    }
+    return needed.all {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
 }
 

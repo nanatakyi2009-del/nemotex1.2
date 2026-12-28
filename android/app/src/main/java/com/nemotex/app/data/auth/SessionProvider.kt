@@ -11,4 +11,10 @@ interface SessionProvider {
     suspend fun <T> withToken(block: suspend (String) -> T): T
     suspend fun freshToken(): String?
     fun currentUserId(): String?
+
+    /**
+     * Returns the signed-in user id, even during a cold start while the
+     * session is still loading. Defaults to [currentUserId].
+     */
+    suspend fun ensureUserId(): String? = currentUserId()
 }

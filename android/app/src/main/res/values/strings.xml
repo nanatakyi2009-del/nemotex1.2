@@ -92,6 +92,7 @@
     <string name="error_call_failed">Could not start the call. Try again.</string>
     <string name="error_call_lost">The call connection failed.</string>
     <string name="error_call_permissions">Microphone and camera permissions are needed for calls.</string>
+    <string name="error_call_unavailable">This call has ended or is no longer available.</string>
     <string name="chat_load_older">Load older messages</string>
     <string name="chat_loading_older">Loading…</string>
     <string name="chat_status_sending">Sending…</string>
@@ -109,8 +110,10 @@
     <string name="chat_delete_confirm">Delete this message for everyone?</string>
     <string name="notification_channel_messages">Messages</string>
     <string name="notification_channel_messages_desc">New message alerts. Content on the lock screen stays private.</string>
-    <string name="notification_channel_calls">Calls</string>
-    <string name="notification_channel_calls_desc">Incoming voice and video call alerts.</string>
+    <string name="notification_channel_calls">Ongoing calls</string>
+    <string name="notification_channel_calls_desc">The notification shown while a call is active.</string>
+    <string name="notification_channel_incoming_calls">Incoming calls</string>
+    <string name="notification_channel_incoming_calls_desc">Ringing alerts for incoming voice and video calls.</string>
     <string name="notification_permission_title">Turn on notifications</string>
     <string name="notification_permission_body">Allow NEMOTEX to show notifications so you see new messages. You can change this later in Settings.</string>
     <string name="notification_permission_allow">Allow</string>

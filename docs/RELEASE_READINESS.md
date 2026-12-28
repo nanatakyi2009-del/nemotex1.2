@@ -27,9 +27,16 @@
   cryptographic pairing verification or a peer-identity challenge.
 - Google Nearby Connections transport security is not equivalent to a verified
   application-level end-to-end encrypted chat protocol.
-- Calls have permission and cleanup improvements, but foreground-call support
-  is not implemented. Calls should be treated as foreground/session-limited
-  until verified on real hardware.
+- Calls use a foreground service with the `microphone` and `camera` types
+  (Android 14+ requires the matching runtime permissions). Android 14+ and
+  Android 12+ can refuse a microphone/camera foreground start from a
+  background context; the service then stops cleanly and the call screen
+  retries while it is visible. A call accepted from a notification opens the
+  call screen to ask for permissions and start the service, so it may not
+  start until the screen is visible. Ringtone and vibration follow the
+  `incoming_calls` notification channel and the system ringer mode; a user
+  who changed channel settings keeps those settings. Calls are not yet
+  verified on real hardware.
 - The backend does not implement end-to-end encrypted message content. The
   server can read stored message bodies and must be disclosed to users as a
   privacy limitation.

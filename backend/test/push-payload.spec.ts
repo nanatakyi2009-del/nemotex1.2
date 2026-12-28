@@ -1,8 +1,10 @@
 import {
   buildFcmMessage,
+  DEFAULT_CALL_PUSH_TTL_SECONDS,
   DEFAULT_PUSH_TTL_SECONDS,
   isUnregisteredFcmError,
   MESSAGE_CHANNEL_ID,
+  ringingPushTtlSeconds,
 } from '../src/push/push.service';
 
 describe('FCM payload', () => {
@@ -61,6 +63,36 @@ describe('FCM payload', () => {
       ttl: `${DEFAULT_PUSH_TTL_SECONDS}s`,
       notification: { channel_id: 'messages', visibility: 'PRIVATE' },
     });
+  });
+});
+
+describe('Ringing push TTL', () => {
+  it('matches the default 40 second ringing timeout', () => {
+    expect(ringingPushTtlSeconds(40_000)).toBe(40);
+    expect(ringingPushTtlSeconds(40_000)).toBe(DEFAULT_CALL_PUSH_TTL_SECONDS);
+  });
+
+  it('rounds custom timeouts up to whole seconds and never goes below one', () => {
+    expect(ringingPushTtlSeconds(15_000)).toBe(15);
+    expect(ringingPushTtlSeconds(12_500)).toBe(13);
+    expect(ringingPushTtlSeconds(1_000)).toBe(1);
+    expect(ringingPushTtlSeconds(500)).toBe(1);
+    expect(ringingPushTtlSeconds(0)).toBe(DEFAULT_CALL_PUSH_TTL_SECONDS);
+    expect(ringingPushTtlSeconds(Number.NaN)).toBe(DEFAULT_CALL_PUSH_TTL_SECONDS);
+  });
+
+  it('uses the configured TTL in the FCM call message', () => {
+    const message = buildFcmMessage({
+      token: 't',
+      title: 'Ada',
+      body: 'Incoming voice call',
+      data: { type: 'call.incoming', callId: 'call-1' },
+      channelId: 'incoming_calls',
+      tag: 'call-call-1',
+      collapseKey: 'call-call-1',
+      ttlSeconds: ringingPushTtlSeconds(15_000),
+    });
+    expect((message.android as { ttl: string }).ttl).toBe('15s');
   });
 });
 

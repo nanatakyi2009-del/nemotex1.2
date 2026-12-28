@@ -3,6 +3,7 @@ package com.nemotex.app.data.remote
 /** Call signaling endpoints from docs/api/openapi.yaml. */
 interface CallApi {
     suspend fun config(accessToken: String): CallConfigDto
+    suspend fun get(accessToken: String, callId: String): CallDto
     suspend fun start(accessToken: String, request: StartCallRequest): CallDto
     suspend fun answer(accessToken: String, callId: String, request: AnswerCallRequest): CallDto
     suspend fun ice(accessToken: String, callId: String, request: CallIceRequest)
@@ -16,6 +17,11 @@ class HttpCallApi(private val client: ApiClient) : CallApi {
     override suspend fun config(accessToken: String): CallConfigDto {
         val response = client.get("calls/config", token = accessToken)
         return json.decodeFromString(CallConfigDto.serializer(), response)
+    }
+
+    override suspend fun get(accessToken: String, callId: String): CallDto {
+        val response = client.get("calls/$callId", token = accessToken)
+        return json.decodeFromString(CallDto.serializer(), response)
     }
 
     override suspend fun start(accessToken: String, request: StartCallRequest): CallDto {

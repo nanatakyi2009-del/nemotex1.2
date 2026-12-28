@@ -5,6 +5,19 @@ import { PrismaService } from '../prisma/prisma.service';
 
 export const MESSAGE_CHANNEL_ID = 'messages';
 export const DEFAULT_PUSH_TTL_SECONDS = 24 * 60 * 60;
+export const DEFAULT_CALL_PUSH_TTL_SECONDS = 40;
+
+/**
+ * FCM TTL is given in whole seconds. A ringing push must expire no later than
+ * the configured ringing timeout, so round up to the next second and keep at
+ * least one second.
+ */
+export function ringingPushTtlSeconds(ringingTimeoutMs: number): number {
+  if (!Number.isFinite(ringingTimeoutMs) || ringingTimeoutMs <= 0) {
+    return DEFAULT_CALL_PUSH_TTL_SECONDS;
+  }
+  return Math.max(1, Math.ceil(ringingTimeoutMs / 1000));
+}
 
 export interface PushMessage {
   token: string;
@@ -204,6 +217,8 @@ export interface NotifyIncomingCallInput {
   callId: string;
   conversationId: string;
   kind: 'AUDIO' | 'VIDEO';
+  /** Push expiry in seconds. Defaults to the default ringing timeout. */
+  ttlSeconds?: number;
   skipDeviceIds?: string[];
 }
 
@@ -367,7 +382,7 @@ export class PushService {
         channelId: 'incoming_calls',
         tag: `call-${input.callId}`,
         collapseKey: `call-${input.callId}`,
-        ttlSeconds: 40,
+        ttlSeconds: input.ttlSeconds ?? DEFAULT_CALL_PUSH_TTL_SECONDS,
       });
       if (result.ok) sent += 1;
       if (result.unregistered) {
