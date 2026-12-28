@@ -151,9 +151,17 @@ backend/test/                  End-to-end tests with a real PostgreSQL server
 ### Voice and video calls (implemented, Phase 5c)
 
 - Media uses WebRTC peer to peer. The backend only exchanges signaling: SDP
-  offer and answer, ICE candidates, decline and end. STUN/TURN servers come
-  from `CALL_ICE_SERVERS`; with no setting calls are off and the API returns
-  503 for new calls.
+  offer and answer, ICE candidates, decline and end. STUN comes from
+  `CALL_ICE_SERVERS` (STUN-only, legacy) or `CALL_STUN_URLS`. TURN comes from
+  `TURN_URLS` plus the server-only `TURN_SHARED_SECRET`. Static TURN
+  credentials in `CALL_ICE_SERVERS` are rejected. With no STUN and no TURN
+  setting calls are off and the API returns 503 for new calls.
+- `GET /v1/calls/config` builds the ICE list for the authenticated user. When
+  TURN is configured, it creates a time-limited TURN REST credential bound to
+  that user (`<expiryUnixSeconds>:<userId>` and `base64(HMAC-SHA1(secret,
+  username))`), returns `turnCredentialExpiresAt`, and never returns the
+  shared secret. See [CALLS_TURN.md](CALLS_TURN.md). No TURN server is
+  deployed yet.
 - `CallsService` keeps call state in memory. Only direct-chat participants
   can read or change a call, and a user can be in one call at a time. Events
   go over the existing `/v1/ws` socket: `call.incoming`, `call.answered`,

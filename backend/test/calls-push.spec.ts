@@ -41,7 +41,8 @@ function createService(ringingTimeoutMs: number) {
   } as unknown as PushService;
   const config: CallConfig = {
     enabled: true,
-    iceServers: [{ urls: ['stun:stun.example.org:3478'] }],
+    stunIceServers: [{ urls: ['stun:stun.example.org:3478'] }],
+    turn: null,
     ringingTimeoutMs,
   };
   return { service: new CallsService(prisma, realtime, config, push), captured };

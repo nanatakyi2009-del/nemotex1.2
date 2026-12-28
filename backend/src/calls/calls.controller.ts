@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { CallConfig } from './calls.config';
+import { CallConfigView } from './calls.config';
 import { AnswerCallDto, IceCandidateDto, StartCallDto } from './calls.dto';
 import { CallsService, CallView } from './calls.service';
 
@@ -20,10 +20,13 @@ import { CallsService, CallView } from './calls.service';
 export class CallsController {
   constructor(private readonly calls: CallsService) {}
 
-  /** Tell the client whether calls are on and which ICE servers to use. */
+  /**
+   * Tell the client whether calls are on and which ICE servers to use. TURN
+   * credentials are time-limited and bound to the authenticated user.
+   */
   @Get('config')
-  config(): CallConfig {
-    return this.calls.getConfig();
+  config(@CurrentUser() user: { userId: string }): CallConfigView {
+    return this.calls.getConfigForUser(user.userId);
   }
 
   /** Starts a call in a direct conversation. Sends `call.incoming` to the peer. */

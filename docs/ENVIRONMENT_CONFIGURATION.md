@@ -55,6 +55,34 @@ Copy `backend/.env.example` to `backend/.env` for local development and set:
 - `MEDIA_DIR`: a private persistent directory or mounted volume.
 - Optional provider configuration documented in `.env.example`.
 
+## Voice and video calls (STUN/TURN)
+
+Calls need at least one STUN or TURN URL. With none set, calls are off:
+`GET /v1/calls/config` returns `enabled: false` and `POST /v1/calls` returns
+503.
+
+- `CALL_ICE_SERVERS`: legacy JSON array of STUN-only ICE server objects.
+  TURN URLs, `username` and `credential` are rejected at startup so static
+  TURN credentials cannot reach the client.
+- `CALL_STUN_URLS`: optional comma-separated `stun:` or `stuns:` URLs.
+- `TURN_URLS`: comma-separated `turn:` or `turns:` URLs for a self-hosted
+  coturn server. Requires `TURN_SHARED_SECRET`.
+- `TURN_SHARED_SECRET`: coturn `static-auth-secret`, at least 32 characters.
+  Keep it only in the backend environment. Never put it in the Android app,
+  API responses, logs or source control.
+- `TURN_CREDENTIAL_TTL_SECONDS`: lifetime of each generated TURN credential,
+  60–86400 seconds (default 3600).
+
+The backend generates one TURN REST credential per authenticated user on each
+`GET /v1/calls/config` request. The username is `<expiryUnixSeconds>:<userId>`
+and the credential is `base64(HMAC-SHA1(TURN_SHARED_SECRET, username))`. The
+response also returns `turnCredentialExpiresAt`. The shared secret is never
+returned. STUN entries stay separate and carry no credentials.
+
+Self-hosted coturn setup, firewall ports, secret management, rotation and
+expiration are documented in [docs/CALLS_TURN.md](CALLS_TURN.md). No TURN
+server is deployed by the repository.
+
 ## Push notifications (Firebase Cloud Messaging)
 
 Push is optional. Without configuration the app still works and does not

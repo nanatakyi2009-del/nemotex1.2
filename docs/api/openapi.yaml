@@ -930,7 +930,11 @@ paths:
       summary: Get call settings and ICE servers
       description: |
         Tells the client whether calls are on and which STUN/TURN servers to
-        use. Calls are off when the server has no `CALL_ICE_SERVERS` setting.
+        use. Calls are off when the server has no STUN and no TURN setting.
+        STUN entries have no credentials. When TURN is configured, the server
+        returns a time-limited TURN REST credential for the authenticated user
+        (`<expiryUnixSeconds>:<userId>`) and `turnCredentialExpiresAt`. The
+        shared TURN secret is never returned.
       security: [{ bearerAuth: [] }]
       responses:
         '200':
@@ -1599,16 +1603,25 @@ components:
         urls:
           type: array
           items: { type: string }
-        username: { type: string }
-        credential: { type: string }
+        username:
+          type: string
+          description: Time-limited TURN username `<expiryUnixSeconds>:<userId>`. Absent on STUN entries.
+        credential:
+          type: string
+          description: Time-limited TURN credential. Absent on STUN entries.
     CallConfig:
       type: object
-      required: [enabled, iceServers]
+      required: [enabled, iceServers, ringingTimeoutMs, turnCredentialExpiresAt]
       properties:
         enabled: { type: boolean }
         iceServers:
           type: array
           items: { $ref: '#/components/schemas/IceServer' }
+        ringingTimeoutMs: { type: integer }
+        turnCredentialExpiresAt:
+          type: ['string', 'null']
+          format: date-time
+          description: When the generated TURN username and credential expire. Null when TURN is not configured.
     AssistantConfig:
       type: object
       required: [enabled]

@@ -36,7 +36,9 @@ npm test                    # build + e2e tests with a private PostgreSQL
 
 Optional server settings (see `backend/.env.example`): `MODERATION_EMAILS`
 (comma-separated moderator emails), `RESEND_API_KEY`, `SENT_API_KEY`,
-`FCM_SERVICE_ACCOUNT_JSON`, `CALL_ICE_SERVERS`, `ARK_API_KEY` + `ARK_MODEL`.
+`FCM_SERVICE_ACCOUNT_JSON`, `CALL_ICE_SERVERS` / `CALL_STUN_URLS`,
+`TURN_URLS` + `TURN_SHARED_SECRET`, `ARK_API_KEY` + `ARK_MODEL`. Self-hosted
+TURN and credential security are described in [docs/CALLS_TURN.md](docs/CALLS_TURN.md).
 
 The API contract is in [docs/api/openapi.yaml](docs/api/openapi.yaml).
 
