@@ -1,4 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { createHmac } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import { AddressInfo } from 'node:net';
 import request from 'supertest';
@@ -25,10 +26,22 @@ interface CallBody {
 }
 
 const PASSWORD = 'correct-horse-9';
-const ICE_SERVERS = [
-  { urls: ['stun:stun.example.org:3478'] },
-  { urls: ['turn:turn.example.org:3478'], username: 'nemotex', credential: 'secret' },
-];
+const STUN_URL = 'stun:stun.example.org:3478';
+const TURN_URLS = ['turn:turn.example.org:3478', 'turns:turn.example.org:5349'];
+const TURN_SECRET = 'e2e-turn-shared-secret-0123456789abcdef';
+const CALL_TRANSPORT = {
+  enabled: true,
+  stunIceServers: [{ urls: [STUN_URL] }],
+  turn: { urls: TURN_URLS, sharedSecret: TURN_SECRET, credentialTtlSeconds: 3600 },
+  ringingTimeoutMs: 40000,
+};
+const CALLS_OFF = { enabled: false, stunIceServers: [], turn: null, ringingTimeoutMs: 40000 };
+
+interface TurnIceServer {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
 
 function connectSocket(url: string, token: string): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
@@ -76,7 +89,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
     db = await startTestDb();
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(CALL_CONFIG)
-      .useValue({ enabled: true, iceServers: ICE_SERVERS, ringingTimeoutMs: 40000 })
+      .useValue(CALL_TRANSPORT)
       .compile();
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('v1');
@@ -148,7 +161,45 @@ describe('Phase 5c: call signaling (e2e)', () => {
       .get('/v1/calls/config')
       .set('Authorization', auth(ada))
       .expect(200);
-    expect(config.body).toEqual({ enabled: true, iceServers: ICE_SERVERS, ringingTimeoutMs: 40000 });
+    const configBody = config.body as {
+      enabled: boolean;
+      ringingTimeoutMs: number;
+      turnCredentialExpiresAt: string | null;
+      iceServers: TurnIceServer[];
+    };
+    expect(configBody.enabled).toBe(true);
+    expect(configBody.ringingTimeoutMs).toBe(40000);
+    expect(configBody.iceServers).toMatchObject([
+      { urls: [STUN_URL] },
+      { urls: TURN_URLS },
+    ]);
+    const turn = configBody.iceServers[1];
+    const expirySeconds = Number(turn.username?.split(':')[0]);
+    expect(Number.isInteger(expirySeconds)).toBe(true);
+    expect(turn.username).toBe(`${expirySeconds}:${ada.user.id}`);
+    expect(turn.credential).toBe(
+      createHmac('sha1', TURN_SECRET).update(turn.username!).digest('base64'),
+    );
+    expect(expirySeconds).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    expect(configBody.turnCredentialExpiresAt).toBe(
+      new Date(expirySeconds * 1000).toISOString(),
+    );
+    expect(JSON.stringify(config.body)).not.toContain(TURN_SECRET);
+
+    // The same TURN server gives Bob a credential bound to Bob only.
+    const bobConfig = await request(app.getHttpServer())
+      .get('/v1/calls/config')
+      .set('Authorization', auth(bob))
+      .expect(200);
+    const bobTurn = (bobConfig.body as { iceServers: TurnIceServer[] }).iceServers[1];
+    const bobExpirySeconds = Number(bobTurn.username?.split(':')[0]);
+    expect(Number.isInteger(bobExpirySeconds)).toBe(true);
+    expect(bobTurn.username).toBe(`${bobExpirySeconds}:${bob.user.id}`);
+    expect(bobTurn.credential).toBe(
+      createHmac('sha1', TURN_SECRET).update(bobTurn.username!).digest('base64'),
+    );
+    expect(bobTurn.credential).not.toBe(turn.credential);
+    expect(JSON.stringify(bobConfig.body)).not.toContain(TURN_SECRET);
 
     const bobWs = await connectSocket(wsUrl, bob.tokens.accessToken);
     const adaWs = await connectSocket(wsUrl, ada.tokens.accessToken);
@@ -318,7 +369,12 @@ describe('Phase 5c: call signaling (e2e)', () => {
       .get('/v1/calls/config')
       .set('Authorization', auth(bob))
       .expect(200);
-    expect(second.body).toEqual({ enabled: true, iceServers: ICE_SERVERS, ringingTimeoutMs: 40000 });
+    expect(second.body).toMatchObject({
+      enabled: true,
+      ringingTimeoutMs: 40000,
+      iceServers: [{ urls: [STUN_URL] }, { urls: TURN_URLS }],
+    });
+    expect(JSON.stringify(second.body)).not.toContain(TURN_SECRET);
   });
 
   it('declines a ringing call and validates call input', async () => {
@@ -401,7 +457,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
   it('leaves calls off when no ICE server is configured', async () => {
     const disabledRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(CALL_CONFIG)
-      .useValue({ enabled: false, iceServers: [], ringingTimeoutMs: 40000 })
+      .useValue(CALLS_OFF)
       .compile();
     const disabled = disabledRef.createNestApplication();
     disabled.setGlobalPrefix('v1');
@@ -418,7 +474,12 @@ describe('Phase 5c: call signaling (e2e)', () => {
         .get('/v1/calls/config')
         .set('Authorization', auth(ada))
         .expect(200);
-      expect(config.body).toEqual({ enabled: false, iceServers: [], ringingTimeoutMs: 40000 });
+      expect(config.body).toEqual({
+        enabled: false,
+        iceServers: [],
+        ringingTimeoutMs: 40000,
+        turnCredentialExpiresAt: null,
+      });
       await request(disabled.getHttpServer())
         .post('/v1/calls')
         .set('Authorization', auth(ada))

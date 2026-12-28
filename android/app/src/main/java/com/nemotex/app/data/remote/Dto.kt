@@ -149,6 +149,9 @@ data class IceServerDto(
 data class CallConfigDto(
     val enabled: Boolean = false,
     val iceServers: List<IceServerDto> = emptyList(),
+    val ringingTimeoutMs: Long? = null,
+    /** ISO time when the generated TURN username and credential expire. */
+    val turnCredentialExpiresAt: String? = null,
 )
 
 @Serializable

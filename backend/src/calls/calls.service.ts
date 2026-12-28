@@ -11,7 +11,13 @@ import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../messaging/realtime.service';
 import { PushService, ringingPushTtlSeconds } from '../push/push.service';
-import { assertCallsEnabled, CallConfig, CALL_CONFIG } from './calls.config';
+import {
+  assertCallsEnabled,
+  buildCallConfigView,
+  CallConfig,
+  CallConfigView,
+  CALL_CONFIG,
+} from './calls.config';
 import { AnswerCallDto, CallKind, IceCandidateDto, StartCallDto } from './calls.dto';
 
 export type CallStatus = 'RINGING' | 'ACTIVE' | 'ENDED' | 'DECLINED';
@@ -74,8 +80,13 @@ export class CallsService {
 
   private readonly ringingTimers = new Map<string, NodeJS.Timeout>();
 
-  getConfig(): CallConfig {
-    return this.config;
+  /**
+   * Returns the ICE servers for one authenticated user. TURN credentials are
+   * generated per request, bound to the user and expire after the configured
+   * lifetime. The shared TURN secret stays on the server.
+   */
+  getConfigForUser(userId: string): CallConfigView {
+    return buildCallConfigView(this.config, userId);
   }
 
   async startCall(userId: string, dto: StartCallDto): Promise<CallView> {
