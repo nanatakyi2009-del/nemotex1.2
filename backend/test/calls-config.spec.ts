@@ -123,6 +123,85 @@ describe('Call transport config', () => {
     );
   });
 
+  it('accepts valid STUN/TURN URI formats', () => {
+    const valid = [
+      'stun:stun.example.org',
+      'stun:stun.example.org:3478',
+      'stuns:stun.example.org:5349',
+      'stun:192.0.2.10:3478',
+      'stun:[2001:db8::1]:3478',
+      'stuns:[2001:db8::1]',
+      'stun:stun.example.org:3478?transport=udp',
+      'stun:stun.example.org:3478?transport=tcp',
+      'turn:turn.example.org:3478?transport=udp',
+      'turns:turn.example.org:5349?transport=tcp',
+      'TURN:TURN.EXAMPLE.ORG:3478?Transport=UDP',
+      'turn:turn.example.org.',
+    ];
+    for (const url of valid) {
+      const config = createCallConfigFromEnv({
+        CALL_STUN_URLS: url.startsWith('stun') ? url : undefined,
+        TURN_URLS: /^turns?:/i.test(url) ? url : undefined,
+        TURN_SHARED_SECRET: /^turns?:/i.test(url) ? SECRET : undefined,
+      });
+      expect(config.enabled).toBe(true);
+    }
+  });
+
+  it('rejects malformed STUN/TURN URIs', () => {
+    const invalidStun = [
+      'stun:',
+      'stun::3478',
+      'stun:stun.example.org:',
+      'stun:stun.example.org:0',
+      'stun:stun.example.org:65536',
+      'stun:stun.example.org:abc',
+      'stun:stun.example.org:-1',
+      'stun:stun.example.org:03478',
+      'stun:stun..example.org',
+      'stun:-stun.example.org',
+      'stun:stun-.example.org',
+      'stun:999.1.1.1:3478',
+      'stun:2001:db8::1',
+      'stun:[2001:db8::1',
+      'stun:[2001:db8::1]:3478x',
+      'stun:[2001:db8::1]extra',
+      'stun:[gggg::1]:3478',
+      'stun://stun.example.org:3478',
+      'stun:stun.example.org:3478/path',
+      'stun:stun.example.org:3478#frag',
+      'stun:user@stun.example.org:3478',
+      'stun:stun.example.org:3478?transport=sctp',
+      'stun:stun.example.org:3478?transport=udp&x=1',
+      'stun:stun.example.org:3478?',
+      'stun:stun.example.org?transport=udp?x=1',
+    ];
+    for (const url of invalidStun) {
+      expect(() => createCallConfigFromEnv({ CALL_STUN_URLS: url })).toThrow(
+        'stun/stuns URLs only',
+      );
+    }
+
+    const invalidTurn = [
+      'turn:',
+      'turn:turn.example.org:70000',
+      'turn:turn.example.org:abc',
+      'turn:turn..example.org:3478',
+      'turn:[2001:db8::1',
+      'turn:2001:db8::1:3478',
+      'turn:turn.example.org:3478/path',
+      'turn:turn.example.org:3478#frag',
+      'turn:user:pass@turn.example.org:3478',
+      'turn:turn.example.org:3478?transport=quic',
+      'turn:turn.example.org:3478?transport=tcp&transport=udp',
+    ];
+    for (const url of invalidTurn) {
+      expect(() =>
+        createCallConfigFromEnv({ TURN_URLS: url, TURN_SHARED_SECRET: SECRET }),
+      ).toThrow('turn/turns URLs only');
+    }
+  });
+
   it('requires a long server-only shared secret when TURN is configured', () => {
     expect(() =>
       createCallConfigFromEnv({ TURN_URLS: 'turn:turn.example.org:3478' }),

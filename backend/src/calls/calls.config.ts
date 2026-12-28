@@ -1,5 +1,6 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
+import { isIPv4, isIPv6 } from 'node:net';
 
 export interface IceServer {
   urls: string[];
@@ -219,19 +220,86 @@ function parseUrlList(
   return urls;
 }
 
+/**
+ * Validates a WebRTC STUN/TURN URI:
+ *   scheme ":" host [ ":" port ] [ "?transport=" ("udp" | "tcp") ]
+ * Host is a DNS name, an IPv4 address, or a bracketed IPv6 address. Paths,
+ * fragments, user-info and unknown query parameters are rejected.
+ */
 function isValidUrl(url: string, schemes: readonly string[]): boolean {
   const match = /^([a-z][a-z0-9+.-]*):(.+)$/i.exec(url);
   if (!match) return false;
   if (!schemes.includes(match[1].toLowerCase())) return false;
   const rest = match[2];
-  if (rest.length === 0 || /\s/.test(rest) || rest.includes('@') || rest.includes('#')) {
+  if (/\s/.test(rest) || /[#@/\\]/.test(rest)) {
     return false;
   }
-  // Allow the standard WebRTC transport query only, e.g. ?transport=tcp.
-  if (rest.includes('?') && !/^[^?]+\?transport=(udp|tcp)$/i.test(rest)) {
-    return false;
+
+  let hostPort = rest;
+  const queryIndex = rest.indexOf('?');
+  if (queryIndex !== -1) {
+    hostPort = rest.slice(0, queryIndex);
+    const query = rest.slice(queryIndex + 1);
+    if (query.includes('?') || !/^transport=(udp|tcp)$/i.test(query)) {
+      return false;
+    }
+  }
+
+  return isValidHostPort(hostPort);
+}
+
+function isValidHostPort(hostPort: string): boolean {
+  if (hostPort.length === 0) return false;
+
+  let host: string;
+  let port: string | undefined;
+
+  if (hostPort.startsWith('[')) {
+    const closeIndex = hostPort.indexOf(']');
+    if (closeIndex === -1) return false;
+    host = hostPort.slice(1, closeIndex);
+    const after = hostPort.slice(closeIndex + 1);
+    if (after.length > 0) {
+      if (!after.startsWith(':')) return false;
+      port = after.slice(1);
+    }
+    if (!isIPv6(host)) return false;
+  } else {
+    if (/[\[\]]/.test(hostPort)) return false;
+    const colonIndex = hostPort.indexOf(':');
+    if (colonIndex !== -1) {
+      // A second colon would mean an unbracketed IPv6 address or extra data.
+      if (hostPort.indexOf(':', colonIndex + 1) !== -1) return false;
+      host = hostPort.slice(0, colonIndex);
+      port = hostPort.slice(colonIndex + 1);
+    } else {
+      host = hostPort;
+    }
+    if (!isValidHost(host)) return false;
+  }
+
+  if (port !== undefined) {
+    if (!/^[1-9]\d{0,4}$/.test(port)) return false;
+    const parsed = Number(port);
+    if (parsed < 1 || parsed > 65535) return false;
   }
   return true;
+}
+
+function isValidHost(host: string): boolean {
+  if (host.length === 0) return false;
+  // A single trailing dot is allowed for a fully qualified domain name.
+  const name = host.endsWith('.') ? host.slice(0, -1) : host;
+  if (name.length === 0 || name.length > 253) return false;
+  // Hosts made only of digits and dots must be a valid IPv4 address.
+  if (/^[0-9.]+$/.test(name)) return isIPv4(name);
+  const labels = name.split('.');
+  return labels.every(
+    (label) =>
+      label.length >= 1 &&
+      label.length <= 63 &&
+      /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
+  );
 }
 
 function resolveTurnTtlSeconds(env: NodeJS.ProcessEnv): number {
