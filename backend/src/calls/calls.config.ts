@@ -9,6 +9,8 @@ export interface IceServer {
 export interface CallConfig {
   enabled: boolean;
   iceServers: IceServer[];
+  /** How long a ringing call waits before it is marked missed. */
+  ringingTimeoutMs: number;
 }
 
 export const CALL_CONFIG = Symbol('CALL_CONFIG');
@@ -20,8 +22,9 @@ export const CALL_CONFIG = Symbol('CALL_CONFIG');
  * When the variable is unset or empty, calls are off.
  */
 export function createCallConfigFromEnv(env: NodeJS.ProcessEnv = process.env): CallConfig {
+  const timeoutMs = resolveRingingTimeoutMs(env);
   const raw = env.CALL_ICE_SERVERS?.trim();
-  if (!raw) return { enabled: false, iceServers: [] };
+  if (!raw) return { enabled: false, iceServers: [], ringingTimeoutMs: timeoutMs };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -52,7 +55,21 @@ export function createCallConfigFromEnv(env: NodeJS.ProcessEnv = process.env): C
     }
     return server;
   });
-  return { enabled: true, iceServers };
+  return { enabled: true, iceServers, ringingTimeoutMs: timeoutMs };
+}
+
+function resolveRingingTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const direct = env.CALL_RINGING_TIMEOUT_MS?.trim();
+  if (direct) {
+    const parsed = Number(direct);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+  }
+  const seconds = env.CALL_RINGING_TIMEOUT_SECONDS?.trim();
+  if (seconds) {
+    const parsed = Number(seconds);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed * 1000);
+  }
+  return 40_000;
 }
 
 export function assertCallsEnabled(config: CallConfig): void {

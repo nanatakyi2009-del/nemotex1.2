@@ -6,10 +6,11 @@ import {
 
 describe('Call transport config', () => {
   it('turns calls off when CALL_ICE_SERVERS is not set', () => {
-    expect(createCallConfigFromEnv({})).toEqual({ enabled: false, iceServers: [] });
+    expect(createCallConfigFromEnv({})).toEqual({ enabled: false, iceServers: [], ringingTimeoutMs: 40000 });
     expect(createCallConfigFromEnv({ CALL_ICE_SERVERS: '   ' })).toEqual({
       enabled: false,
       iceServers: [],
+      ringingTimeoutMs: 40000,
     });
     expect(() => assertCallsEnabled(createCallConfigFromEnv({}))).toThrow(
       ServiceUnavailableException,
@@ -37,6 +38,7 @@ describe('Call transport config', () => {
           credential: 'secret',
         },
       ],
+      ringingTimeoutMs: 40000,
     });
     expect(() => assertCallsEnabled(config)).not.toThrow();
   });

@@ -110,9 +110,19 @@ class AppContainer(context: Context) {
         socket = chatSocket,
         scope = appScope,
         engineFactory = { WebRtcCallEngine(appContext) },
+        appContext = appContext,
     )
 
     init {
+        // Suspend directly to the repository so the decline notification
+        // receiver waits for the server response before it finishes. Accept
+        // comes from MainActivity and calls the repository directly.
+        com.nemotex.app.calls.CallServiceBridge.declineCall = { callId ->
+            callRepository.declineFromNotification(callId)
+        }
+        com.nemotex.app.calls.CallServiceBridge.endCall = {
+            appScope.launch { runCatching { callRepository.hangUp() } }
+        }
         val endpoint = ApiConfiguration.safeEndpoint(BuildConfig.API_BASE_URL)
         Log.i(
             "NEMOTEX-NET",

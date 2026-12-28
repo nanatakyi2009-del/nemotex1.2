@@ -5,6 +5,8 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,6 +31,7 @@ import kotlin.coroutines.resume
 object FirebasePush {
     const val MESSAGE_CHANNEL_ID = "messages"
     const val CALL_CHANNEL_ID = "calls"
+    const val INCOMING_CALL_CHANNEL_ID = "incoming_calls"
 
     fun isConfigured(): Boolean =
         BuildConfig.FCM_PROJECT_ID.isNotEmpty() &&
@@ -61,6 +64,7 @@ object FirebasePush {
             MESSAGE_CHANNEL_ID,
             R.string.notification_channel_messages,
             R.string.notification_channel_messages_desc,
+            NotificationManager.IMPORTANCE_HIGH,
         )
         ensureChannel(
             manager,
@@ -68,8 +72,48 @@ object FirebasePush {
             CALL_CHANNEL_ID,
             R.string.notification_channel_calls,
             R.string.notification_channel_calls_desc,
-        )
+            NotificationManager.IMPORTANCE_LOW,
+        ) { channel ->
+            // Ongoing-call notification: no sound and no vibration.
+            channel.setSound(null, null)
+            channel.enableVibration(false)
+        }
+        ensureChannel(
+            manager,
+            context,
+            INCOMING_CALL_CHANNEL_ID,
+            R.string.notification_channel_incoming_calls,
+            R.string.notification_channel_incoming_calls_desc,
+            incomingCallChannelAlert().importance,
+        ) { channel ->
+            // Android 8+ takes ringtone and vibration from the channel. The
+            // system mutes the ringtone in vibrate/silent mode, and mutes the
+            // vibration in silent mode. A channel that already exists keeps
+            // the user's own settings.
+            val alert = incomingCallChannelAlert()
+            val ringtone = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val attributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            channel.setSound(ringtone, attributes)
+            channel.enableVibration(alert.vibrationEnabled)
+            channel.vibrationPattern = alert.vibrationPattern
+        }
     }
+
+    internal data class IncomingCallChannelAlert(
+        val importance: Int,
+        val vibrationEnabled: Boolean = true,
+        val vibrationPattern: LongArray = VIBRATION_PATTERN,
+    ) {
+        private companion object {
+            val VIBRATION_PATTERN = longArrayOf(0, 1000, 1000, 1000)
+        }
+    }
+
+    internal fun incomingCallChannelAlert(): IncomingCallChannelAlert =
+        IncomingCallChannelAlert(importance = NotificationManager.IMPORTANCE_HIGH)
 
     private fun ensureChannel(
         manager: NotificationManager,
@@ -77,15 +121,18 @@ object FirebasePush {
         id: String,
         nameRes: Int,
         descriptionRes: Int,
+        importance: Int,
+        configure: (NotificationChannel) -> Unit = {},
     ) {
         if (manager.getNotificationChannel(id) != null) return
         val channel = NotificationChannel(
             id,
             context.getString(nameRes),
-            NotificationManager.IMPORTANCE_HIGH,
+            importance,
         ).apply {
             description = context.getString(descriptionRes)
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            configure(this)
         }
         manager.createNotificationChannel(channel)
     }

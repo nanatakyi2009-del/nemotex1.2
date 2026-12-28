@@ -15,6 +15,7 @@ class CallViewModel(private val repository: CallRepository) : ViewModel() {
     val callState: StateFlow<CallState> = repository.state
     val muted: StateFlow<Boolean> = repository.muted
     val errorRes: StateFlow<Int?> = repository.errorRes
+    val autoAcceptCallId: StateFlow<String?> = repository.autoAcceptCallId
 
     fun accept(permissionsGranted: Boolean = true) {
         viewModelScope.launch { runCatching { repository.accept(permissionsGranted) } }
@@ -27,6 +28,10 @@ class CallViewModel(private val repository: CallRepository) : ViewModel() {
     fun hangUp() {
         viewModelScope.launch { runCatching { repository.hangUp() } }
     }
+
+    fun consumeAutoAccept(callId: String) = repository.consumeAutoAccept(callId)
+
+    fun ensureForegroundService() = repository.startForegroundServiceIfPossible()
 
     fun toggleMute() = repository.toggleMute()
 

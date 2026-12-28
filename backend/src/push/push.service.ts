@@ -4,7 +4,23 @@ import { DevicePlatform } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 export const MESSAGE_CHANNEL_ID = 'messages';
+export const INCOMING_CALL_CHANNEL_ID = 'incoming_calls';
 export const DEFAULT_PUSH_TTL_SECONDS = 24 * 60 * 60;
+export const DEFAULT_CALL_PUSH_TTL_SECONDS = 40;
+
+/**
+ * FCM TTL is given in whole seconds. A ringing push must expire no later than
+ * the configured ringing timeout, so round down to whole seconds. A timeout
+ * shorter than one second uses 0 seconds: FCM delivers the message right away
+ * and does not retry it after it expires. Invalid or non-positive timeouts
+ * fall back to the default ringing timeout.
+ */
+export function ringingPushTtlSeconds(ringingTimeoutMs: number): number {
+  if (!Number.isFinite(ringingTimeoutMs) || ringingTimeoutMs <= 0) {
+    return DEFAULT_CALL_PUSH_TTL_SECONDS;
+  }
+  return Math.max(0, Math.floor(ringingTimeoutMs / 1000));
+}
 
 export interface PushMessage {
   token: string;
@@ -17,6 +33,12 @@ export interface PushMessage {
   tag?: string;
   collapseKey?: string;
   ttlSeconds?: number;
+  /**
+   * Sends a data-only message: no top-level or Android notification block, so
+   * the app always receives it in onMessageReceived and builds its own
+   * notification. High priority and TTL still apply to delivery.
+   */
+  dataOnly?: boolean;
 }
 
 /**
@@ -33,6 +55,15 @@ export function buildFcmMessage(message: PushMessage): Record<string, unknown> {
     ttl: `${message.ttlSeconds ?? DEFAULT_PUSH_TTL_SECONDS}s`,
   };
   if (collapseKey) android.collapse_key = collapseKey;
+  if (message.dataOnly) {
+    // Data-only message: FCM must not display anything itself. Android shows
+    // the notification from NemotexMessagingService.onMessageReceived().
+    return {
+      token: message.token,
+      data: message.data,
+      android,
+    };
+  }
   const notification: Record<string, unknown> = {
     channel_id: message.channelId ?? MESSAGE_CHANNEL_ID,
     visibility: 'PRIVATE',
@@ -195,6 +226,20 @@ function base64url(value: string): string {
   return Buffer.from(value, 'utf8').toString('base64url');
 }
 
+export interface NotifyIncomingCallInput {
+  callerId: string;
+  callerName: string;
+  callerUsername?: string;
+  callerAvatarUrl?: string | null;
+  recipientUserId: string;
+  callId: string;
+  conversationId: string;
+  kind: 'AUDIO' | 'VIDEO';
+  /** Push expiry in seconds. Defaults to the default ringing timeout. */
+  ttlSeconds?: number;
+  skipDeviceIds?: string[];
+}
+
 export interface NotifyMessageInput {
   senderId: string;
   senderName: string;
@@ -302,6 +347,62 @@ export class PushService {
         tag,
         collapseKey: tag,
         ttlSeconds: DEFAULT_PUSH_TTL_SECONDS,
+      });
+      if (result.ok) sent += 1;
+      if (result.unregistered) {
+        await this.prisma.pushToken.deleteMany({ where: { token: row.token } }).catch(() => undefined);
+      }
+    }
+    return sent;
+  }
+
+  /**
+   * Sends an incoming-call push to the recipient's devices. The payload carries
+   * only the call id and caller details, uses the incoming-call channel, and
+   * expires with the ringing timeout so stale calls do not notify.
+   */
+  async notifyIncomingCall(input: NotifyIncomingCallInput): Promise<number> {
+    if (!this.transport) return 0;
+    const tokens = await this.prisma.pushToken.findMany({
+      where: { userId: input.recipientUserId },
+      select: { token: true, deviceId: true },
+    });
+    if (tokens.length === 0) return 0;
+
+    const settings = await this.prisma.notificationSetting.findMany({
+      where: { userId: input.recipientUserId },
+    });
+    const settingsRow = settings[0];
+    if (!(settingsRow?.pushEnabled ?? true)) return 0;
+
+    const skipDevices = new Set(input.skipDeviceIds ?? []);
+    const enabledTokens = tokens.filter((row) => !skipDevices.has(row.deviceId));
+    if (enabledTokens.length === 0) return 0;
+
+    const title = input.callerName || 'NEMOTEX';
+    const body = input.kind === 'VIDEO' ? 'Incoming video call' : 'Incoming voice call';
+    let sent = 0;
+    for (const row of enabledTokens) {
+      const result = await this.transport.send({
+        token: row.token,
+        title,
+        body,
+        data: {
+          type: 'call.incoming',
+          callId: input.callId,
+          conversationId: input.conversationId,
+          kind: input.kind,
+          callerId: input.callerId,
+          callerUsername: input.callerUsername ?? '',
+          callerDisplayName: input.callerName,
+          callerAvatarUrl: input.callerAvatarUrl ?? '',
+          channelId: INCOMING_CALL_CHANNEL_ID,
+        },
+        channelId: INCOMING_CALL_CHANNEL_ID,
+        dataOnly: true,
+        tag: `call-${input.callId}`,
+        collapseKey: `call-${input.callId}`,
+        ttlSeconds: input.ttlSeconds ?? DEFAULT_CALL_PUSH_TTL_SECONDS,
       });
       if (result.ok) sent += 1;
       if (result.unregistered) {

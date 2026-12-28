@@ -17,7 +17,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import android.content.Context
+import com.nemotex.app.calls.CallForegroundService
+import com.nemotex.app.push.IncomingCallNotifications
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.webrtc.SurfaceViewRenderer
+import java.time.Instant
 
 /**
  * WebRTC media engine. It creates the offer or answer, gathers ICE candidates,
@@ -69,6 +75,7 @@ class CallRepository(
     private val socket: ChatSocket,
     private val scope: CoroutineScope,
     private val engineFactory: () -> CallMediaEngine,
+    private val appContext: Context? = null,
 ) {
     private val _state = MutableStateFlow<CallState>(CallState.Idle)
     val state: StateFlow<CallState> = _state.asStateFlow()
@@ -82,6 +89,10 @@ class CallRepository(
     private var started = false
     private val pendingLocalIce = mutableListOf<IceCandidateDto>()
     private val pendingRemoteIce = mutableListOf<IceCandidateDto>()
+    private val actionMutex = Mutex()
+    private val completedActions = mutableSetOf<String>()
+    private val _autoAcceptCallId = MutableStateFlow<String?>(null)
+    val autoAcceptCallId: StateFlow<String?> = _autoAcceptCallId.asStateFlow()
 
     fun start() {
         if (started) return
@@ -172,55 +183,78 @@ class CallRepository(
     suspend fun accept(permissionsGranted: Boolean = true) {
         val current = _state.value as? CallState.Incoming ?: return
         val callId = current.session.callId ?: return
-        _errorRes.value = null
-        if (!permissionsGranted) {
-            _errorRes.value = R.string.error_call_permissions
-            throw IllegalStateException("Call capture permission was denied")
-        }
-        val config = tokens.withToken { token -> api.config(token) }
-        if (!config.enabled) {
-            _errorRes.value = R.string.error_calls_disabled
-            return
-        }
-        val eng = engineFactory()
-        engine = eng
-        try {
-            eng.prepare(config.iceServers, video = current.session.kind == VIDEO)
-            eng.acceptOffer(
-                sdpOffer = current.sdpOffer,
-                onLocalDescription = { sdpAnswer ->
-                    scope.launch {
-                        try {
-                            tokens.withToken { token ->
-                                api.answer(token, callId, AnswerCallRequest(sdpAnswer))
-                            }
-                        } catch (error: Exception) {
-                            reset(errorResFor(error))
-                        }
-                    }
-                },
-                onIceCandidate = ::onLocalIce,
-                onConnected = {},
-                onFailed = ::handleFailure,
-            )
-            if (_state.value is CallState.Incoming) {
-                _state.value = CallState.Active(current.session)
+        runAction(callId, "accept") {
+            // Re-read the state inside the lock: a duplicate action may have
+            // answered or ended the call while this one was waiting.
+            val latest = _state.value as? CallState.Incoming ?: return@runAction
+            _errorRes.value = null
+            if (!permissionsGranted) {
+                _errorRes.value = R.string.error_call_permissions
+                throw IllegalStateException("Call capture permission was denied")
             }
-            flushRemoteIce()
-        } catch (error: Exception) {
-            reset(R.string.error_call_failed)
-            throw error
+            val config = try {
+                tokens.withToken { token -> api.config(token) }
+            } catch (error: Exception) {
+                _errorRes.value = errorResFor(error)
+                return@runAction
+            }
+            if (!config.enabled) {
+                _errorRes.value = R.string.error_calls_disabled
+                return@runAction
+            }
+            val eng = engineFactory()
+            engine = eng
+            try {
+                eng.prepare(config.iceServers, video = latest.session.kind == VIDEO)
+                eng.acceptOffer(
+                    sdpOffer = latest.sdpOffer,
+                    onLocalDescription = { sdpAnswer ->
+                        scope.launch {
+                            try {
+                                tokens.withToken { token ->
+                                    api.answer(token, callId, AnswerCallRequest(sdpAnswer))
+                                }
+                            } catch (error: Exception) {
+                                reset(errorResFor(error))
+                            }
+                        }
+                    },
+                    onIceCandidate = ::onLocalIce,
+                    onConnected = {},
+                    onFailed = ::handleFailure,
+                )
+                if (_state.value is CallState.Incoming) {
+                    _state.value = CallState.Active(latest.session)
+                    _autoAcceptCallId.value = null
+                    appContext?.let { IncomingCallNotifications.cancel(it, callId) }
+                    startForegroundServiceIfPossible(latest.session)
+                }
+                flushRemoteIce()
+            } catch (error: Exception) {
+                reset(R.string.error_call_failed)
+                throw error
+            }
         }
     }
 
-    /** Callee rejects the ringing call. */
+    /**
+     * Callee rejects the ringing call. A failed decline keeps the incoming
+     * call and its notification so the user can retry or still answer it.
+     */
     suspend fun decline() {
         val current = _state.value as? CallState.Incoming ?: return
-        val callId = current.session.callId
-        if (callId != null) {
-            runCatching { tokens.withToken { token -> api.decline(token, callId) } }
+        val callId = current.session.callId ?: return
+        runAction(callId, "decline", markCompleted = false) {
+            if (_state.value !is CallState.Incoming) return@runAction
+            _errorRes.value = null
+            when (val outcome = requestDecline(callId)) {
+                DeclineOutcome.Declined, DeclineOutcome.NoLongerActive -> {
+                    reset(null)
+                    addCompleted("decline", callId)
+                }
+                is DeclineOutcome.Failed -> _errorRes.value = outcome.errorRes
+            }
         }
-        reset(null)
     }
 
     /** Either side ends the call. */
@@ -228,9 +262,207 @@ class CallRepository(
         if (_state.value == CallState.Idle) return
         val callId = session?.callId
         if (callId != null) {
-            runCatching { tokens.withToken { token -> api.end(token, callId) } }
+            runAction(callId, "end") {
+                if (_state.value == CallState.Idle) return@runAction
+                runCatching { tokens.withToken { token -> api.end(token, callId) } }
+                reset(null)
+            }
+        } else {
+            reset(null)
         }
-        reset(null)
+    }
+
+    /**
+     * Retries the foreground service start while the call screen is visible.
+     * Android 14+ blocks microphone and camera foreground services from a
+     * background context, so this is the allowed foreground path.
+     */
+    fun startForegroundServiceIfPossible() {
+        val active = _state.value as? CallState.Active ?: return
+        startForegroundServiceIfPossible(active.session)
+    }
+
+    /**
+     * Handles the Accept notification action. MainActivity delivers the
+     * notification intent directly, so this never launches an Activity. It
+     * works when the socket event was missed and after process recreation: the
+     * call detail is reloaded from the authenticated backend and the existing
+     * call navigation shows the call screen. The screen asks for runtime
+     * permissions and then accepts the call.
+     */
+    suspend fun acceptFromNotification(callId: String) {
+        // A separate key from accept(callId): opening the screen must not block
+        // the actual accept that follows, but a duplicate tap does nothing.
+        val actionKey = "open:$callId"
+        actionMutex.withLock {
+            if (actionKey in completedActions) return
+            val incoming = _state.value as? CallState.Incoming
+            if (incoming?.session?.callId != callId) {
+                if (!recoverIncomingCall(callId)) return
+            }
+            _errorRes.value = null
+            _autoAcceptCallId.value = callId
+            addCompletedKey(actionKey)
+        }
+    }
+
+    /**
+     * Handles the Decline notification action, with or without an Incoming
+     * state. The notification is cancelled only after the server confirms the
+     * decline or says the call is no longer active. Network failures and
+     * expired sessions keep it so the user can retry.
+     */
+    suspend fun declineFromNotification(callId: String) {
+        runAction(callId, "decline", markCompleted = false) {
+            _errorRes.value = null
+            val hasIncoming = (_state.value as? CallState.Incoming)?.session?.callId == callId
+            when (val outcome = requestDecline(callId)) {
+                DeclineOutcome.Declined, DeclineOutcome.NoLongerActive -> {
+                    if (hasIncoming) {
+                        reset(null)
+                    } else {
+                        appContext?.let { IncomingCallNotifications.cancel(it, callId) }
+                    }
+                    addCompleted("decline", callId)
+                }
+                is DeclineOutcome.Failed -> _errorRes.value = outcome.errorRes
+            }
+        }
+    }
+
+    /** Called when the CallScreen has permissions and can accept a pending notification call. */
+    fun consumeAutoAccept(callId: String) {
+        if (_autoAcceptCallId.value == callId) _autoAcceptCallId.value = null
+    }
+
+    private suspend fun recoverIncomingCall(callId: String): Boolean {
+        _errorRes.value = null
+        val myId = tokens.ensureUserId()
+        if (myId == null) {
+            _errorRes.value = R.string.error_session_expired
+            return false
+        }
+        if (_state.value != CallState.Idle) {
+            _errorRes.value = R.string.error_call_failed
+            return false
+        }
+        val call = try {
+            tokens.withToken { token -> api.get(token, callId) }
+        } catch (error: Exception) {
+            _errorRes.value = when {
+                error is ApiException && error.statusCode == 401 -> R.string.error_session_expired
+                error is ApiException && error.statusCode in TERMINAL_CALL_STATUSES ->
+                    R.string.error_call_unavailable
+                error is ApiException -> R.string.error_call_failed
+                else -> R.string.error_network
+            }
+            // Only a terminal response proves the call is gone. Network, timeout,
+            // server and expired-session failures keep the notification so the
+            // user can retry Accept once the connection or session is restored.
+            if (error is ApiException && error.statusCode in TERMINAL_CALL_STATUSES) {
+                appContext?.let { IncomingCallNotifications.cancel(it, callId) }
+            }
+            return false
+        }
+        val offer = call.sdpOffer
+        if (call.calleeId != myId) {
+            // The call belongs to another user, so it is terminal for this device.
+            _errorRes.value = R.string.error_call_unavailable
+            appContext?.let { IncomingCallNotifications.cancel(it, callId) }
+            return false
+        }
+        if (call.status != "RINGING" || offer.isNullOrBlank() || isExpired(call)) {
+            _errorRes.value = R.string.error_call_unavailable
+            appContext?.let { IncomingCallNotifications.cancel(it, callId) }
+            return false
+        }
+        val caller = call.caller
+        val newSession = CallSession(
+            callId = call.id,
+            conversationId = call.conversationId,
+            kind = call.kind,
+            peerName = (caller?.displayName?.takeIf { it.isNotBlank() } ?: caller?.username)
+                ?.ifBlank { null }
+                ?: "NEMOTEX",
+            incoming = true,
+        )
+        session = newSession
+        pendingLocalIce.clear()
+        pendingRemoteIce.clear()
+        _state.value = CallState.Incoming(newSession, offer)
+        return true
+    }
+
+    private fun isExpired(call: com.nemotex.app.data.remote.CallDto): Boolean {
+        val timeout = call.ringingTimeoutMs ?: DEFAULT_RINGING_TIMEOUT_MS
+        val created = runCatching { Instant.parse(call.createdAt).toEpochMilli() }.getOrNull()
+            ?: return false
+        return System.currentTimeMillis() > created + timeout
+    }
+
+    private fun startForegroundServiceIfPossible(session: CallSession) {
+        val context = appContext ?: return
+        CallForegroundService.start(
+            context,
+            session.callId ?: return,
+            session.peerName,
+            video = session.kind == VIDEO,
+        )
+    }
+
+    private suspend fun runAction(
+        callId: String,
+        key: String,
+        markCompleted: Boolean = true,
+        block: suspend () -> Unit,
+    ) {
+        val actionKey = "$key:$callId"
+        actionMutex.withLock {
+            // Duplicate taps and duplicate broadcasts wait for the first
+            // action and then do nothing.
+            if (actionKey in completedActions) return
+            block()
+            if (markCompleted) addCompletedKey(actionKey)
+        }
+    }
+
+    /** Caller must hold [actionMutex] or run while it is held. */
+    private fun addCompleted(key: String, callId: String) {
+        addCompletedKey("$key:$callId")
+    }
+
+    private fun addCompletedKey(actionKey: String) {
+        if (completedActions.size >= MAX_COMPLETED_ACTIONS) {
+            completedActions.remove(completedActions.first())
+        }
+        completedActions.add(actionKey)
+    }
+
+    private sealed interface DeclineOutcome {
+        data object Declined : DeclineOutcome
+        data object NoLongerActive : DeclineOutcome
+        data class Failed(val errorRes: Int) : DeclineOutcome
+    }
+
+    /**
+     * Sends the decline and classifies the result. 404/409 mean the call is
+     * already ended, expired or answered elsewhere; other failures leave the
+     * call state intact.
+     */
+    private suspend fun requestDecline(callId: String): DeclineOutcome = try {
+        tokens.withToken { token -> api.decline(token, callId) }
+        DeclineOutcome.Declined
+    } catch (error: Exception) {
+        when {
+            error is ApiException && error.statusCode == 401 ->
+                DeclineOutcome.Failed(R.string.error_session_expired)
+            error is ApiException && error.statusCode in setOf(404, 409) ->
+                DeclineOutcome.NoLongerActive
+            error is ApiException && error.statusCode == 403 ->
+                DeclineOutcome.Failed(R.string.error_call_unavailable)
+            error is ApiException -> DeclineOutcome.Failed(R.string.error_call_failed)
+            else -> DeclineOutcome.Failed(R.string.error_network)
+        }
     }
 
     fun toggleMute() {
@@ -292,6 +524,7 @@ class CallRepository(
     }
 
     private fun reset(errorRes: Int?) {
+        val endingCallId = session?.callId
         engine?.release()
         engine = null
         session = null
@@ -299,10 +532,14 @@ class CallRepository(
         pendingRemoteIce.clear()
         _muted.value = false
         _state.value = CallState.Idle
+        _autoAcceptCallId.value = null
+        appContext?.let { CallForegroundService.stop(it) }
+        endingCallId?.let { id -> appContext?.let { IncomingCallNotifications.cancel(it, id) } }
         if (errorRes != null) _errorRes.value = errorRes
     }
 
     private fun errorResFor(error: Exception): Int = when {
+        error is ApiException && error.statusCode == 401 -> R.string.error_session_expired
         error is ApiException && error.statusCode == 503 -> R.string.error_calls_disabled
         error is ApiException -> R.string.error_call_failed
         else -> R.string.error_network
@@ -331,6 +568,7 @@ class CallRepository(
                 val current = session
                 if (current != null && _state.value is CallState.Outgoing) {
                     _state.value = CallState.Active(current)
+                    startForegroundServiceIfPossible(current)
                 }
             }
             is ChatSocketEvent.CallDeclined -> {
@@ -351,5 +589,8 @@ class CallRepository(
 
     private companion object {
         const val VIDEO = "VIDEO"
+        const val DEFAULT_RINGING_TIMEOUT_MS = 40_000L
+        const val MAX_COMPLETED_ACTIONS = 32
+        val TERMINAL_CALL_STATUSES = setOf(403, 404, 409)
     }
 }

@@ -221,6 +221,13 @@ class AuthRepository(
     override fun currentUserId(): String? =
         (_state.value as? AuthState.SignedIn)?.user?.id
 
+    override suspend fun ensureUserId(): String? {
+        currentUserId()?.let { return it }
+        // A notification action can run before restoreSession finishes. The
+        // stored token is enough to learn the signed-in user id.
+        return runCatching { currentUser().id }.getOrNull()
+    }
+
     override suspend fun <T> withToken(block: suspend (String) -> T): T = authorizedCall(block)
 
     /**

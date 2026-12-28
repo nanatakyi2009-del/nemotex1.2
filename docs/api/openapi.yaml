@@ -966,7 +966,13 @@ paths:
         '503': { description: Calls are not enabled on this server }
   /calls/{id}:
     get:
-      summary: Get call state
+      summary: Get call state for a participant
+      description: |
+        Returns call state to either participant. `sdpOffer` is present only
+        while the call is RINGING, so the callee can accept after a missed
+        WebSocket event or a process restart. `caller` carries the caller
+        display details needed by the incoming call screen. Non-participants
+        get 404.
       security: [{ bearerAuth: [] }]
       parameters:
         - name: id
@@ -978,7 +984,7 @@ paths:
           description: Call state
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Call' }
+              schema: { $ref: '#/components/schemas/CallDetail' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Call not found or not a participant }
   /calls/{id}/answer:
@@ -1692,6 +1698,27 @@ components:
         createdAt: { type: string, format: date-time }
         answeredAt: { type: ['string', 'null'], format: date-time }
         endedAt: { type: ['string', 'null'], format: date-time }
+    CallCaller:
+      type: object
+      required: [id, username, displayName, avatarUrl]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        displayName: { type: string }
+        avatarUrl: { type: ['string', 'null'] }
+    CallDetail:
+      allOf:
+        - $ref: '#/components/schemas/Call'
+        - type: object
+          required: [caller, sdpOffer, ringingTimeoutMs]
+          properties:
+            caller: { $ref: '#/components/schemas/CallCaller' }
+            sdpOffer:
+              type: ['string', 'null']
+              description: Present only while the call is RINGING.
+            ringingTimeoutMs:
+              type: integer
+              description: Ringing timeout in milliseconds, used to reject expired calls.
     PublicProfile:
       type: object
       required: [id, username, displayName, bio, avatarUrl, avatarConfig, pet, createdAt]

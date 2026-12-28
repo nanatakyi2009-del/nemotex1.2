@@ -76,7 +76,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
     db = await startTestDb();
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(CALL_CONFIG)
-      .useValue({ enabled: true, iceServers: ICE_SERVERS })
+      .useValue({ enabled: true, iceServers: ICE_SERVERS, ringingTimeoutMs: 40000 })
       .compile();
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('v1');
@@ -148,7 +148,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
       .get('/v1/calls/config')
       .set('Authorization', auth(ada))
       .expect(200);
-    expect(config.body).toEqual({ enabled: true, iceServers: ICE_SERVERS });
+    expect(config.body).toEqual({ enabled: true, iceServers: ICE_SERVERS, ringingTimeoutMs: 40000 });
 
     const bobWs = await connectSocket(wsUrl, bob.tokens.accessToken);
     const adaWs = await connectSocket(wsUrl, ada.tokens.accessToken);
@@ -199,7 +199,18 @@ describe('Phase 5c: call signaling (e2e)', () => {
       .get(`/v1/calls/${call.id}`)
       .set('Authorization', auth(bob))
       .expect(200);
-    expect((ringing.body as CallBody).status).toBe('RINGING');
+    expect(ringing.body).toMatchObject({
+      id: call.id,
+      status: 'RINGING',
+      sdpOffer: 'offer-sdp',
+      ringingTimeoutMs: 40000,
+      caller: {
+        id: ada.user.id,
+        username: 'ada_lovelace',
+        displayName: 'ada_lovelace',
+        avatarUrl: null,
+      },
+    });
 
     // The caller cannot answer or decline their own call.
     await request(app.getHttpServer())
@@ -283,6 +294,8 @@ describe('Phase 5c: call signaling (e2e)', () => {
       .expect(200);
     expect((finished.body as CallBody).status).toBe('ENDED');
     expect((finished.body as CallBody).endedAt).not.toBeNull();
+    // The SDP offer is gone once the call is no longer ringing.
+    expect(finished.body).toMatchObject({ status: 'ENDED', sdpOffer: null });
 
     // Ending again is harmless; ICE and answer after the end are refused.
     await request(app.getHttpServer())
@@ -305,7 +318,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
       .get('/v1/calls/config')
       .set('Authorization', auth(bob))
       .expect(200);
-    expect(second.body).toEqual({ enabled: true, iceServers: ICE_SERVERS });
+    expect(second.body).toEqual({ enabled: true, iceServers: ICE_SERVERS, ringingTimeoutMs: 40000 });
   });
 
   it('declines a ringing call and validates call input', async () => {
@@ -371,6 +384,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
       .set('Authorization', auth(ada))
       .expect(200);
     expect((declined.body as CallBody).status).toBe('DECLINED');
+    expect(declined.body).toMatchObject({ status: 'DECLINED', sdpOffer: null });
 
     // A declined call cannot be answered or declined again.
     await request(app.getHttpServer())
@@ -387,7 +401,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
   it('leaves calls off when no ICE server is configured', async () => {
     const disabledRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(CALL_CONFIG)
-      .useValue({ enabled: false, iceServers: [] })
+      .useValue({ enabled: false, iceServers: [], ringingTimeoutMs: 40000 })
       .compile();
     const disabled = disabledRef.createNestApplication();
     disabled.setGlobalPrefix('v1');
@@ -404,7 +418,7 @@ describe('Phase 5c: call signaling (e2e)', () => {
         .get('/v1/calls/config')
         .set('Authorization', auth(ada))
         .expect(200);
-      expect(config.body).toEqual({ enabled: false, iceServers: [] });
+      expect(config.body).toEqual({ enabled: false, iceServers: [], ringingTimeoutMs: 40000 });
       await request(disabled.getHttpServer())
         .post('/v1/calls')
         .set('Authorization', auth(ada))
