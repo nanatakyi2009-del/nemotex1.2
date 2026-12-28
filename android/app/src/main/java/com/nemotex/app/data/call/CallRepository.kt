@@ -649,11 +649,46 @@ class CallRepository(
         scope.launch { startRecoveryIfNeeded() }
     }
 
+    /**
+     * Handles a responder-side failure to accept an ICE restart offer. Keeps
+     * the attempt bounded by clearing the offer-processed flag and releasing
+     * the restart lock so the existing recovery loop can retry or take over.
+     * Stale callbacks from a superseded attempt are ignored.
+     */
+    private fun onResponderRestartFailed(restartId: String, generation: Long) {
+        if (activeRestartId != restartId || activeGeneration != generation) return
+        recoveryIceConnectedDeferred?.complete(false)
+        restartAnswerDeferred?.complete(false)
+        restartOfferProcessed = false
+        scope.launch {
+            restartMutex.withLock {
+                if (activeRestartId != restartId || activeGeneration != generation) return@withLock
+                // Allow a fresh attempt or takeover on the next recovery pass.
+                activeRestartId = null
+                activeGeneration = 0L
+                weOwnCurrentRestart = false
+                currentNegotiationCompleted = false
+                if (recoveryJob == null) {
+                    isRestarting = false
+                }
+                recoveryIceConnectedDeferred = null
+            }
+            if (recoveryJob == null) {
+                startRecoveryIfNeeded()
+            }
+        }
+    }
+
     private fun onIceStateChanged(state: PeerConnection.IceConnectionState) {
         lastIceState = state
         when (state) {
             PeerConnection.IceConnectionState.CONNECTED,
             PeerConnection.IceConnectionState.COMPLETED -> {
+                // Cancel any pending disconnect grace timer so a transient
+                // disconnection that already recovered cannot trigger a stale
+                // recovery later.
+                disconnectedJob?.cancel()
+                disconnectedJob = null
                 recoveryIceConnectedDeferred?.complete(true)
                 _isReconnecting.value = false
                 if (recoveryJob == null) {
@@ -674,6 +709,14 @@ class CallRepository(
         disconnectedJob?.cancel()
         disconnectedJob = scope.launch {
             delay(5000)
+            // Protect against a stale callback firing after reconnection: only
+            // treat this as a genuine disconnection if ICE is still not
+            // connected or completed.
+            if (lastIceState == PeerConnection.IceConnectionState.CONNECTED ||
+                lastIceState == PeerConnection.IceConnectionState.COMPLETED
+            ) {
+                return@launch
+            }
             if (engine != null && !isRestarting && _state.value is CallState.Active) {
                 startRecoveryIfNeeded()
             }
@@ -863,6 +906,10 @@ class CallRepository(
 
     private fun onNetworkChanged(available: Boolean) {
         networkJob?.cancel()
+        // Do not leave an obsolete disconnect timer active across a network
+        // change; the network path below decides whether recovery is needed.
+        disconnectedJob?.cancel()
+        disconnectedJob = null
         networkJob = scope.launch {
             delay(1500)
             if (!available) return@launch
@@ -1061,14 +1108,16 @@ class CallRepository(
                 // Conflicting restart id for same generation: reject.
                 if (event.generation == activeGeneration && activeRestartId != null &&
                     activeRestartId != event.restartId) return
-                activeRestartId = event.restartId
-                activeGeneration = event.generation
-                lastHandledRestartId = event.restartId
-                lastHandledGeneration = event.generation
+                val restartId = event.restartId
+                val generation = event.generation
+                activeRestartId = restartId
+                activeGeneration = generation
+                lastHandledRestartId = restartId
+                lastHandledGeneration = generation
                 isRestarting = true
                 _isReconnecting.value = true
                 restartOfferProcessed = false
-                engine?.setRestartIdentity(event.restartId, event.generation)
+                engine?.setRestartIdentity(restartId, generation)
                 if (recoveryIceConnectedDeferred == null) {
                     recoveryIceConnectedDeferred = CompletableDeferred()
                 }
@@ -1078,25 +1127,31 @@ class CallRepository(
                 }
                 if (!restartOfferProcessed) {
                     restartOfferProcessed = true
-                    engine?.acceptOffer(
-                        sdpOffer = event.sdpOffer,
-                        onLocalDescription = { sdpAnswer ->
-                            scope.launch {
-                                runCatching {
-                                    tokens.withToken { token ->
-                                        api.iceRestartAnswer(
-                                            token,
-                                            event.callId,
-                                            IceRestartAnswerRequest(event.restartId, event.generation, sdpAnswer),
-                                        )
+                    try {
+                        engine?.acceptOffer(
+                            sdpOffer = event.sdpOffer,
+                            onLocalDescription = { sdpAnswer ->
+                                // Ignore stale callbacks from a superseded attempt.
+                                if (activeRestartId != restartId || activeGeneration != generation) return@acceptOffer
+                                scope.launch {
+                                    runCatching {
+                                        tokens.withToken { token ->
+                                            api.iceRestartAnswer(
+                                                token,
+                                                event.callId,
+                                                IceRestartAnswerRequest(restartId, generation, sdpAnswer),
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        onIceCandidate = ::onLocalIce,
-                        onConnected = {},
-                        onFailed = ::onEngineFailed,
-                    )
+                            },
+                            onIceCandidate = ::onLocalIce,
+                            onConnected = {},
+                            onFailed = { onResponderRestartFailed(restartId, generation) },
+                        )
+                    } catch (_: Exception) {
+                        onResponderRestartFailed(restartId, generation)
+                    }
                 }
             }
             is ChatSocketEvent.CallIceRestartAnswered -> {
