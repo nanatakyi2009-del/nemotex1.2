@@ -2,7 +2,7 @@ import { CallsService } from '../src/calls/calls.service';
 import { CallConfig } from '../src/calls/calls.config';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { RealtimeService } from '../src/messaging/realtime.service';
-import { PushService } from '../src/push/push.service';
+import { PushMessage, PushService, ringingPushTtlSeconds } from '../src/push/push.service';
 
 interface CapturedPush {
   callId: string;
@@ -68,7 +68,52 @@ describe('Incoming call push TTL', () => {
       sdpOffer: 'offer-sdp',
     });
     expect(captured).toHaveLength(1);
-    expect(captured[0]).toMatchObject({ callId: call.id, ttlSeconds: 13 });
+    expect(captured[0]).toMatchObject({ callId: call.id, ttlSeconds: 12 });
     service.end('caller', call.id);
+  });
+});
+
+describe('Incoming call FCM transport input', () => {
+  it('sends a data-only high-priority call message with channel data and short TTL', async () => {
+    const sent: PushMessage[] = [];
+    const prisma = {
+      pushToken: {
+        findMany: async () => [{ token: 'device-token-1', deviceId: 'device-1' }],
+        deleteMany: async () => undefined,
+      },
+      notificationSetting: {
+        findMany: async () => [],
+      },
+    } as unknown as PrismaService;
+    const transport = {
+      send: async (message: PushMessage) => {
+        sent.push(message);
+        return { token: message.token, ok: true, unregistered: false };
+      },
+    };
+    const push = new PushService(prisma, transport);
+
+    await push.notifyIncomingCall({
+      callerId: 'caller',
+      callerName: 'Ada',
+      callerUsername: 'ada',
+      recipientUserId: 'callee',
+      callId: 'call-1',
+      conversationId: 'conv-1',
+      kind: 'AUDIO',
+      ttlSeconds: ringingPushTtlSeconds(12_500),
+    });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      channelId: 'incoming_calls',
+      dataOnly: true,
+      ttlSeconds: 12,
+      data: {
+        type: 'call.incoming',
+        callId: 'call-1',
+        channelId: 'incoming_calls',
+      },
+    });
   });
 });

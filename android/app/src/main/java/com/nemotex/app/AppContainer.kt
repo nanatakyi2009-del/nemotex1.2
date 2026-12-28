@@ -114,11 +114,13 @@ class AppContainer(context: Context) {
     )
 
     init {
+        // Suspend directly to the repository so a notification action
+        // receiver waits for the server response before it finishes.
         com.nemotex.app.calls.CallServiceBridge.acceptCall = { callId ->
-            appScope.launch { runCatching { callRepository.acceptFromNotification(callId) } }
+            callRepository.acceptFromNotification(callId)
         }
         com.nemotex.app.calls.CallServiceBridge.declineCall = { callId ->
-            appScope.launch { runCatching { callRepository.declineFromNotification(callId) } }
+            callRepository.declineFromNotification(callId)
         }
         com.nemotex.app.calls.CallServiceBridge.endCall = {
             appScope.launch { runCatching { callRepository.hangUp() } }

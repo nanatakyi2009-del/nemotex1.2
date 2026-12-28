@@ -239,14 +239,23 @@ class CallRepository(
         }
     }
 
-    /** Callee rejects the ringing call. */
+    /**
+     * Callee rejects the ringing call. A failed decline keeps the incoming
+     * call and its notification so the user can retry or still answer it.
+     */
     suspend fun decline() {
         val current = _state.value as? CallState.Incoming ?: return
         val callId = current.session.callId ?: return
-        runAction(callId, "decline") {
+        runAction(callId, "decline", markCompleted = false) {
             if (_state.value !is CallState.Incoming) return@runAction
-            runCatching { tokens.withToken { token -> api.decline(token, callId) } }
-            reset(null)
+            _errorRes.value = null
+            when (val outcome = requestDecline(callId)) {
+                DeclineOutcome.Declined, DeclineOutcome.NoLongerActive -> {
+                    reset(null)
+                    addCompleted("decline", callId)
+                }
+                is DeclineOutcome.Failed -> _errorRes.value = outcome.errorRes
+            }
         }
     }
 
@@ -282,45 +291,43 @@ class CallRepository(
      * asks for runtime permissions and then accepts the call.
      */
     suspend fun acceptFromNotification(callId: String) {
-        runAction(callId, "accept", markCompleted = false) {
+        // A separate key from accept(callId): opening the screen must not block
+        // the actual accept that follows, but a duplicate tap does nothing.
+        val actionKey = "open:$callId"
+        actionMutex.withLock {
+            if (actionKey in completedActions) return
             val incoming = _state.value as? CallState.Incoming
             if (incoming?.session?.callId != callId) {
-                if (!recoverIncomingCall(callId)) return@runAction
+                if (!recoverIncomingCall(callId)) return
             }
             _errorRes.value = null
             _autoAcceptCallId.value = callId
             openCallScreen()
+            addCompletedKey(actionKey)
         }
     }
 
-    /** Handles the Decline notification action, with or without an Incoming state. */
+    /**
+     * Handles the Decline notification action, with or without an Incoming
+     * state. The notification is cancelled only after the server confirms the
+     * decline or says the call is no longer active. Network failures and
+     * expired sessions keep it so the user can retry.
+     */
     suspend fun declineFromNotification(callId: String) {
-        runAction(callId, "decline") {
-            val current = _state.value as? CallState.Incoming
-            if (current?.session?.callId == callId) {
-                runCatching { tokens.withToken { token -> api.decline(token, callId) } }
-                reset(null)
-                return@runAction
-            }
+        runAction(callId, "decline", markCompleted = false) {
             _errorRes.value = null
-            val result = runCatching {
-                tokens.withToken { token -> api.decline(token, callId) }
+            val hasIncoming = (_state.value as? CallState.Incoming)?.session?.callId == callId
+            when (val outcome = requestDecline(callId)) {
+                DeclineOutcome.Declined, DeclineOutcome.NoLongerActive -> {
+                    if (hasIncoming) {
+                        reset(null)
+                    } else {
+                        appContext?.let { IncomingCallNotifications.cancel(it, callId) }
+                    }
+                    addCompleted("decline", callId)
+                }
+                is DeclineOutcome.Failed -> _errorRes.value = outcome.errorRes
             }
-            val error = result.exceptionOrNull()
-            when {
-                error == null -> Unit
-                error is ApiException && error.statusCode == 401 -> {
-                    _errorRes.value = R.string.error_session_expired
-                }
-                error is ApiException && error.statusCode in setOf(404, 409) -> {
-                    // The call already ended, expired or was answered elsewhere.
-                }
-                error is ApiException && error.statusCode == 403 -> {
-                    _errorRes.value = R.string.error_call_unavailable
-                }
-                else -> _errorRes.value = R.string.error_network
-            }
-            appContext?.let { IncomingCallNotifications.cancel(it, callId) }
         }
     }
 
@@ -418,12 +425,46 @@ class CallRepository(
             // action and then do nothing.
             if (actionKey in completedActions) return
             block()
-            if (markCompleted) {
-                if (completedActions.size >= MAX_COMPLETED_ACTIONS) {
-                    completedActions.remove(completedActions.first())
-                }
-                completedActions.add(actionKey)
-            }
+            if (markCompleted) addCompletedKey(actionKey)
+        }
+    }
+
+    /** Caller must hold [actionMutex] or run while it is held. */
+    private fun addCompleted(key: String, callId: String) {
+        addCompletedKey("$key:$callId")
+    }
+
+    private fun addCompletedKey(actionKey: String) {
+        if (completedActions.size >= MAX_COMPLETED_ACTIONS) {
+            completedActions.remove(completedActions.first())
+        }
+        completedActions.add(actionKey)
+    }
+
+    private sealed interface DeclineOutcome {
+        data object Declined : DeclineOutcome
+        data object NoLongerActive : DeclineOutcome
+        data class Failed(val errorRes: Int) : DeclineOutcome
+    }
+
+    /**
+     * Sends the decline and classifies the result. 404/409 mean the call is
+     * already ended, expired or answered elsewhere; other failures leave the
+     * call state intact.
+     */
+    private suspend fun requestDecline(callId: String): DeclineOutcome = try {
+        tokens.withToken { token -> api.decline(token, callId) }
+        DeclineOutcome.Declined
+    } catch (error: Exception) {
+        when {
+            error is ApiException && error.statusCode == 401 ->
+                DeclineOutcome.Failed(R.string.error_session_expired)
+            error is ApiException && error.statusCode in setOf(404, 409) ->
+                DeclineOutcome.NoLongerActive
+            error is ApiException && error.statusCode == 403 ->
+                DeclineOutcome.Failed(R.string.error_call_unavailable)
+            error is ApiException -> DeclineOutcome.Failed(R.string.error_call_failed)
+            else -> DeclineOutcome.Failed(R.string.error_network)
         }
     }
 

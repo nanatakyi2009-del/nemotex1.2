@@ -72,11 +72,14 @@ describe('Ringing push TTL', () => {
     expect(ringingPushTtlSeconds(40_000)).toBe(DEFAULT_CALL_PUSH_TTL_SECONDS);
   });
 
-  it('rounds custom timeouts up to whole seconds and never goes below one', () => {
+  it('rounds custom timeouts down so expiry never exceeds the ring time', () => {
     expect(ringingPushTtlSeconds(15_000)).toBe(15);
-    expect(ringingPushTtlSeconds(12_500)).toBe(13);
+    expect(ringingPushTtlSeconds(12_500)).toBe(12);
+    expect(ringingPushTtlSeconds(12_501)).toBe(12);
     expect(ringingPushTtlSeconds(1_000)).toBe(1);
-    expect(ringingPushTtlSeconds(500)).toBe(1);
+    expect(ringingPushTtlSeconds(999)).toBe(0);
+    expect(ringingPushTtlSeconds(500)).toBe(0);
+    expect(ringingPushTtlSeconds(1)).toBe(0);
     expect(ringingPushTtlSeconds(0)).toBe(DEFAULT_CALL_PUSH_TTL_SECONDS);
     expect(ringingPushTtlSeconds(Number.NaN)).toBe(DEFAULT_CALL_PUSH_TTL_SECONDS);
   });
@@ -93,6 +96,69 @@ describe('Ringing push TTL', () => {
       ttlSeconds: ringingPushTtlSeconds(15_000),
     });
     expect((message.android as { ttl: string }).ttl).toBe('15s');
+  });
+});
+
+describe('Incoming call FCM message', () => {
+  it('is data-only with high priority, call channel data and short TTL', () => {
+    const message = buildFcmMessage({
+      token: 't',
+      title: 'Ada',
+      body: 'Incoming voice call',
+      data: {
+        type: 'call.incoming',
+        callId: 'call-1',
+        conversationId: 'conv-1',
+        kind: 'AUDIO',
+        callerId: 'caller-1',
+        callerDisplayName: 'Ada',
+        channelId: 'incoming_calls',
+      },
+      channelId: 'incoming_calls',
+      dataOnly: true,
+      tag: 'call-call-1',
+      collapseKey: 'call-call-1',
+      ttlSeconds: ringingPushTtlSeconds(12_500),
+    });
+
+    expect(message.notification).toBeUndefined();
+    expect(message.token).toBe('t');
+    expect(message.data).toMatchObject({
+      type: 'call.incoming',
+      callId: 'call-1',
+      channelId: 'incoming_calls',
+    });
+    expect(message.android).toEqual({
+      priority: 'HIGH',
+      ttl: '12s',
+      collapse_key: 'call-call-1',
+    });
+    expect((message.android as Record<string, unknown>).notification).toBeUndefined();
+  });
+
+  it('keeps ordinary message FCM messages unchanged with a notification payload', () => {
+    const message = buildFcmMessage({
+      token: 't',
+      title: 'Ada',
+      body: 'Hello',
+      data: { type: 'message.new', conversationId: 'conv-1' },
+      channelId: 'messages',
+      tag: 'conversation-conv-1',
+      collapseKey: 'conversation-conv-1',
+      ttlSeconds: DEFAULT_PUSH_TTL_SECONDS,
+    });
+
+    expect(message.notification).toEqual({ title: 'Ada', body: 'Hello' });
+    expect(message.android).toEqual({
+      priority: 'HIGH',
+      ttl: `${DEFAULT_PUSH_TTL_SECONDS}s`,
+      collapse_key: 'conversation-conv-1',
+      notification: {
+        channel_id: 'messages',
+        tag: 'conversation-conv-1',
+        visibility: 'PRIVATE',
+      },
+    });
   });
 });
 

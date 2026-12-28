@@ -4,19 +4,22 @@ import { DevicePlatform } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 export const MESSAGE_CHANNEL_ID = 'messages';
+export const INCOMING_CALL_CHANNEL_ID = 'incoming_calls';
 export const DEFAULT_PUSH_TTL_SECONDS = 24 * 60 * 60;
 export const DEFAULT_CALL_PUSH_TTL_SECONDS = 40;
 
 /**
  * FCM TTL is given in whole seconds. A ringing push must expire no later than
- * the configured ringing timeout, so round up to the next second and keep at
- * least one second.
+ * the configured ringing timeout, so round down to whole seconds. A timeout
+ * shorter than one second uses 0 seconds: FCM delivers the message right away
+ * and does not retry it after it expires. Invalid or non-positive timeouts
+ * fall back to the default ringing timeout.
  */
 export function ringingPushTtlSeconds(ringingTimeoutMs: number): number {
   if (!Number.isFinite(ringingTimeoutMs) || ringingTimeoutMs <= 0) {
     return DEFAULT_CALL_PUSH_TTL_SECONDS;
   }
-  return Math.max(1, Math.ceil(ringingTimeoutMs / 1000));
+  return Math.max(0, Math.floor(ringingTimeoutMs / 1000));
 }
 
 export interface PushMessage {
@@ -30,6 +33,12 @@ export interface PushMessage {
   tag?: string;
   collapseKey?: string;
   ttlSeconds?: number;
+  /**
+   * Sends a data-only message: no top-level or Android notification block, so
+   * the app always receives it in onMessageReceived and builds its own
+   * notification. High priority and TTL still apply to delivery.
+   */
+  dataOnly?: boolean;
 }
 
 /**
@@ -46,6 +55,15 @@ export function buildFcmMessage(message: PushMessage): Record<string, unknown> {
     ttl: `${message.ttlSeconds ?? DEFAULT_PUSH_TTL_SECONDS}s`,
   };
   if (collapseKey) android.collapse_key = collapseKey;
+  if (message.dataOnly) {
+    // Data-only message: FCM must not display anything itself. Android shows
+    // the notification from NemotexMessagingService.onMessageReceived().
+    return {
+      token: message.token,
+      data: message.data,
+      android,
+    };
+  }
   const notification: Record<string, unknown> = {
     channel_id: message.channelId ?? MESSAGE_CHANNEL_ID,
     visibility: 'PRIVATE',
@@ -378,8 +396,10 @@ export class PushService {
           callerUsername: input.callerUsername ?? '',
           callerDisplayName: input.callerName,
           callerAvatarUrl: input.callerAvatarUrl ?? '',
+          channelId: INCOMING_CALL_CHANNEL_ID,
         },
-        channelId: 'incoming_calls',
+        channelId: INCOMING_CALL_CHANNEL_ID,
+        dataOnly: true,
         tag: `call-${input.callId}`,
         collapseKey: `call-${input.callId}`,
         ttlSeconds: input.ttlSeconds ?? DEFAULT_CALL_PUSH_TTL_SECONDS,

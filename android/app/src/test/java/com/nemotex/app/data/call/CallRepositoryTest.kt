@@ -511,6 +511,85 @@ class CallRepositoryTest {
     }
 
     @Test
+    fun declineKeepsIncomingCallOnNetworkFailureAndAllowsRetry() = runTest {
+        val repository = repository()
+        socket.emit(ChatSocketEvent.CallIncoming("call-9", "conv-1", "AUDIO", PEER, "offer"))
+        api.declineFailure = java.io.IOException("offline")
+
+        repository.decline()
+
+        // The call is still ringing and the notification was not cancelled.
+        assertTrue(repository.state.value is CallState.Incoming)
+        assertEquals("call-9", (repository.state.value as CallState.Incoming).session.callId)
+        assertEquals(R.string.error_network, repository.errorRes.value)
+
+        // A retry works once the server is reachable again.
+        api.declineFailure = null
+        repository.decline()
+        assertEquals(listOf("call-9"), api.declined)
+        assertEquals(CallState.Idle, repository.state.value)
+    }
+
+    @Test
+    fun declineKeepsIncomingCallOnExpiredSession() = runTest {
+        val repository = repository()
+        socket.emit(ChatSocketEvent.CallIncoming("call-11", "conv-1", "AUDIO", PEER, "offer"))
+        api.declineFailure = ApiException(401, "Unauthorized")
+
+        repository.decline()
+
+        assertTrue(repository.state.value is CallState.Incoming)
+        assertEquals(R.string.error_session_expired, repository.errorRes.value)
+        assertTrue(api.declined.isEmpty())
+    }
+
+    @Test
+    fun declineResetsIncomingCallWhenServerSaysAlreadyEnded() = runTest {
+        val repository = repository()
+        socket.emit(ChatSocketEvent.CallIncoming("call-12", "conv-1", "AUDIO", PEER, "offer"))
+        api.declineFailure = ApiException(409, "Call is not ringing")
+
+        repository.decline()
+
+        assertEquals(CallState.Idle, repository.state.value)
+        assertNull(repository.errorRes.value)
+        // The call is confirmed ended, so the action is complete.
+        repository.declineFromNotification("call-12")
+        assertTrue(api.declined.isEmpty())
+    }
+
+    @Test
+    fun declineFromNotificationKeepsIncomingCallOnNetworkFailureAndRetries() = runTest {
+        val repository = repository()
+        socket.emit(ChatSocketEvent.CallIncoming("call-13", "conv-1", "AUDIO", PEER, "offer"))
+        api.declineFailure = java.io.IOException("offline")
+
+        repository.declineFromNotification("call-13")
+        assertTrue(repository.state.value is CallState.Incoming)
+        assertEquals(R.string.error_network, repository.errorRes.value)
+
+        api.declineFailure = null
+        repository.declineFromNotification("call-13")
+        assertEquals(listOf("call-13"), api.declined)
+        assertEquals(CallState.Idle, repository.state.value)
+        assertNull(repository.errorRes.value)
+    }
+
+    @Test
+    fun declineFromNotificationKeepsNotificationOnExpiredSession() = runTest {
+        val repository = repository()
+        api.declineFailure = ApiException(401, "Unauthorized")
+
+        repository.declineFromNotification("call-14")
+        assertEquals(R.string.error_session_expired, repository.errorRes.value)
+
+        // The failed action is not marked complete, so a signed-in retry runs.
+        api.declineFailure = null
+        repository.declineFromNotification("call-14")
+        assertEquals(listOf("call-14"), api.declined)
+    }
+
+    @Test
     fun failedConnectionEndsTheCallAndReportsAnError() = runTest {
         val repository = repository()
         repository.startCall("conv-1", "AUDIO", "Bob")
