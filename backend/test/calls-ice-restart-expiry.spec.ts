@@ -73,11 +73,11 @@ describe('ICE restart expiration and takeover (fake timers)', () => {
   it('an expired offer can be taken over by the authorized participant', async () => {
     const { service } = createService();
     const callId = await activeCall(service);
-    const first = service.beginIceRestart('callee', callId);
-    // Callee begins a restart offer window.
+    const first = service.beginIceRestart('caller', callId);
+    // Caller begins a restart offer window.
     jest.advanceTimersByTime(10_001);
-    // Preferred caller takes ownership.
-    const taken = service.beginIceRestart('caller', callId);
+    // Authorized callee fallback takes ownership after expiry.
+    const taken = service.beginIceRestart('callee', callId);
     expect(taken.restartId).not.toBe(first.restartId);
     expect(taken.generation).toBeGreaterThan(first.generation);
   });
@@ -85,25 +85,25 @@ describe('ICE restart expiration and takeover (fake timers)', () => {
   it('a non-expired offer cannot be taken over prematurely', async () => {
     const { service } = createService();
     const callId = await activeCall(service);
-    service.beginIceRestart('callee', callId);
-    expect(() => service.beginIceRestart('caller', callId)).toThrow();
+    service.beginIceRestart('caller', callId);
+    expect(() => service.beginIceRestart('callee', callId)).toThrow();
   });
 
   it('the former owner cannot submit signaling after takeover', async () => {
     const { service } = createService();
     const callId = await activeCall(service);
-    const first = service.beginIceRestart('callee', callId);
+    const first = service.beginIceRestart('caller', callId);
     jest.advanceTimersByTime(10_001);
-    const taken = service.beginIceRestart('caller', callId);
+    const taken = service.beginIceRestart('callee', callId);
     expect(() =>
-      service.submitIceRestartOffer('callee', callId, {
+      service.submitIceRestartOffer('caller', callId, {
         restartId: first.restartId,
         generation: first.generation,
         sdpOffer: 'offer-old',
       }),
     ).toThrow();
     expect(() =>
-      service.submitIceRestartAnswer('callee', callId, {
+      service.submitIceRestartAnswer('caller', callId, {
         restartId: taken.restartId,
         generation: taken.generation,
         sdpAnswer: 'answer',
@@ -114,12 +114,12 @@ describe('ICE restart expiration and takeover (fake timers)', () => {
   it('simultaneous takeover attempts cannot both succeed', async () => {
     const { service } = createService();
     const callId = await activeCall(service);
-    service.beginIceRestart('callee', callId);
+    service.beginIceRestart('caller', callId);
     jest.advanceTimersByTime(10_001);
-    const first = service.beginIceRestart('caller', callId);
-    expect(() => service.beginIceRestart('callee', callId)).toThrow();
+    const first = service.beginIceRestart('callee', callId);
+    expect(() => service.beginIceRestart('caller', callId)).toThrow();
     // Second grant attempt by another user after a live owner exists is rejected.
-    const reread = service.beginIceRestart('caller', callId);
+    const reread = service.beginIceRestart('callee', callId);
     expect(reread.restartId).toBe(first.restartId);
   });
 
@@ -138,6 +138,65 @@ describe('ICE restart expiration and takeover (fake timers)', () => {
         restartId: begin.restartId,
         generation: begin.generation,
         sdpAnswer: 'answer-sdp',
+      }),
+    ).toThrow();
+  });
+
+  it('only the original caller can start a fresh restart', async () => {
+    const { service } = createService();
+    const callId = await activeCall(service);
+    expect(() => service.beginIceRestart('callee', callId)).toThrow();
+    const begin = service.beginIceRestart('caller', callId);
+    expect(begin.restartId).toBeTruthy();
+  });
+
+  it('old restart ids and generations cannot be reused after a new grant', async () => {
+    const { service } = createService();
+    const callId = await activeCall(service);
+    const first = service.beginIceRestart('caller', callId);
+    service.submitIceRestartOffer('caller', callId, {
+      restartId: first.restartId,
+      generation: first.generation,
+      sdpOffer: 'offer-sdp',
+    });
+    service.submitIceRestartAnswer('callee', callId, {
+      restartId: first.restartId,
+      generation: first.generation,
+      sdpAnswer: 'answer-sdp',
+    });
+    const second = service.beginIceRestart('caller', callId);
+    expect(second.restartId).not.toBe(first.restartId);
+    expect(second.generation).toBeGreaterThan(first.generation);
+    expect(() =>
+      service.submitIceRestartOffer('caller', callId, {
+        restartId: first.restartId,
+        generation: first.generation,
+        sdpOffer: 'offer-2',
+      }),
+    ).toThrow();
+  });
+
+  it('competing takeover requests grant exactly one new identity', async () => {
+    const { service } = createService();
+    const callId = await activeCall(service);
+    service.beginIceRestart('caller', callId);
+    jest.advanceTimersByTime(10_001);
+    // Race two participants; only the first grant succeeds.
+    let granted: { restartId: string; generation: number } | null = null;
+    try {
+      granted = service.beginIceRestart('callee', callId);
+    } catch (_e) {
+      granted = null;
+    }
+    expect(granted).not.toBeNull();
+    // The losing participant cannot begin (sees a live restart).
+    expect(() => service.beginIceRestart('caller', callId)).toThrow();
+    // The losing participant cannot signal with the granted identity.
+    expect(() =>
+      service.submitIceRestartOffer('caller', callId, {
+        restartId: granted!.restartId,
+        generation: granted!.generation,
+        sdpOffer: 'offer-loser',
       }),
     ).toThrow();
   });

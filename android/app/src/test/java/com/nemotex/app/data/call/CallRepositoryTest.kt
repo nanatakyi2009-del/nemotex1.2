@@ -181,8 +181,9 @@ private class FakeCallMediaEngine : CallMediaEngine {
         failed = onFailed
     }
 
-    override fun setRemoteDescription(sdpAnswer: String) {
+    override fun setRemoteDescription(sdpAnswer: String, onSuccess: () -> Unit, onFailure: () -> Unit) {
         remoteAnswer = sdpAnswer
+        onSuccess()
     }
 
     override fun addIceCandidate(candidate: IceCandidateDto) {
@@ -604,5 +605,46 @@ class CallRepositoryTest {
         assertTrue(repository.isReconnecting.value)
         assertEquals(CallState.Active::class, repository.state.value::class)
         assertNotNull(engine.iceServers)
+    }
+
+    @Test
+    fun duplicateRemoteIceCandidatesAreDeduped() = runTest {
+        val repository = repository()
+        repository.startCall("conv-1", "AUDIO", "Bob")
+        engine.localDescription!!("offer-sdp")
+        socket.emit(ChatSocketEvent.CallAnswered("call-1", "answer-sdp"))
+        assertTrue(repository.state.value is CallState.Active)
+
+        socket.emit(ChatSocketEvent.CallIce("call-1", "cand-1", "0", 0))
+        socket.emit(ChatSocketEvent.CallIce("call-1", "cand-1", "0", 0))
+        assertEquals(1, engine.remoteCandidates.size)
+    }
+
+    @Test
+    fun iceCandidateWithWrongGenerationIsIgnoredDuringRestart() = runTest {
+        val repository = repository()
+        repository.startCall("conv-1", "AUDIO", "Bob")
+        engine.localDescription!!("offer-sdp")
+        socket.emit(ChatSocketEvent.CallAnswered("call-1", "answer-sdp"))
+        assertTrue(repository.state.value is CallState.Active)
+
+        socket.emit(ChatSocketEvent.CallIceRestart("call-1", "rid-1", 1L, "offer-sdp"))
+        socket.emit(ChatSocketEvent.CallIce("call-1", "cand-wrong", "0", 0, restartId = "rid-1", generation = 2L))
+        assertTrue(engine.remoteCandidates.isEmpty())
+        socket.emit(ChatSocketEvent.CallIce("call-1", "cand-ok", "0", 0, restartId = "rid-1", generation = 1L))
+        assertEquals(1, engine.remoteCandidates.size)
+    }
+
+    @Test
+    fun staleRestartIdIceCandidateIsIgnoredDuringRestart() = runTest {
+        val repository = repository()
+        repository.startCall("conv-1", "AUDIO", "Bob")
+        engine.localDescription!!("offer-sdp")
+        socket.emit(ChatSocketEvent.CallAnswered("call-1", "answer-sdp"))
+        assertTrue(repository.state.value is CallState.Active)
+
+        socket.emit(ChatSocketEvent.CallIceRestart("call-1", "rid-1", 1L, "offer-sdp"))
+        socket.emit(ChatSocketEvent.CallIce("call-1", "cand-stale", "0", 0, restartId = "rid-old", generation = 1L))
+        assertTrue(engine.remoteCandidates.isEmpty())
     }
 }

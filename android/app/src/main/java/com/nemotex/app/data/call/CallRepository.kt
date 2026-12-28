@@ -52,7 +52,7 @@ interface CallMediaEngine {
         onConnected: (() -> Unit),
         onFailed: () -> Unit,
     )
-    fun setRemoteDescription(sdpAnswer: String)
+    fun setRemoteDescription(sdpAnswer: String, onSuccess: () -> Unit = {}, onFailure: () -> Unit = {})
     fun addIceCandidate(candidate: IceCandidateDto)
     fun setMuted(muted: Boolean)
     fun setIceStateListener(listener: ((org.webrtc.PeerConnection.IceConnectionState) -> Unit)?) {}
@@ -131,6 +131,8 @@ class CallRepository(
     private var recoveryJob: Job? = null
     private var recoveryGeneration: Int = 0
     private var restartAnswerDeferred: CompletableDeferred<Boolean>? = null
+    private var recoveryIceConnectedDeferred: CompletableDeferred<Boolean>? = null
+    private var currentNegotiationCompleted: Boolean = false
     private val completedActions = mutableSetOf<String>()
     private val _autoAcceptCallId = MutableStateFlow<String?>(null)
     val autoAcceptCallId: StateFlow<String?> = _autoAcceptCallId.asStateFlow()
@@ -638,6 +640,8 @@ class CallRepository(
         isRestarting = false
         _isReconnecting.value = false
         restartAnswerDeferred = null
+        recoveryIceConnectedDeferred = null
+        currentNegotiationCompleted = false
         lastIceState = null
     }
 
@@ -650,8 +654,13 @@ class CallRepository(
         when (state) {
             PeerConnection.IceConnectionState.CONNECTED,
             PeerConnection.IceConnectionState.COMPLETED -> {
+                recoveryIceConnectedDeferred?.complete(true)
                 _isReconnecting.value = false
-                cancelRecovery()
+                if (recoveryJob == null) {
+                    // Responder or non-owner: clear restarting flag.
+                    isRestarting = false
+                    restartAnswerDeferred = null
+                }
             }
             PeerConnection.IceConnectionState.DISCONNECTED -> {
                 if (!isRestarting) startDisconnectedGrace()
@@ -697,10 +706,12 @@ class CallRepository(
         if (recoveryId != recoveryGeneration) return
         val incoming = session?.incoming ?: false
         weOwnCurrentRestart = false
+        currentNegotiationCompleted = false
         val startedAt = System.currentTimeMillis()
         var attempt = 0
+        var recovered = false
         try {
-            while (attempt < 3 && System.currentTimeMillis() - startedAt < 30000) {
+            while (attempt < 3 && System.currentTimeMillis() - startedAt < 30000 && !recovered) {
                 if (recoveryId != recoveryGeneration) return
                 if (session?.callId != callId || _state.value !is CallState.Active) return
                 attempt++
@@ -718,6 +729,14 @@ class CallRepository(
                         }
                     }
                 }
+                // If the current identity already completed a negotiation, do not
+                // submit another offer with it. Ask the server for a new one.
+                if (weOwnCurrentRestart && currentNegotiationCompleted && activeRestartId != null) {
+                    activeRestartId = null
+                    activeGeneration = 0L
+                    weOwnCurrentRestart = false
+                    currentNegotiationCompleted = false
+                }
                 if (activeRestartId == null) {
                     // Authorized takeover if the preferred initiator did not act.
                     if (!tryBeginRestart(callId)) {
@@ -731,6 +750,8 @@ class CallRepository(
                 if (owner) {
                     val deferred = CompletableDeferred<Boolean>()
                     restartAnswerDeferred = deferred
+                    currentNegotiationCompleted = false
+                    recoveryIceConnectedDeferred = CompletableDeferred()
                     engine?.setRestartIdentity(currentRestartId, currentGeneration)
                     engine?.restartIce(
                         restartId = currentRestartId,
@@ -755,14 +776,30 @@ class CallRepository(
                         onConnected = {},
                         onFailed = { deferred.complete(false) },
                     )
+                    // Receiving an answer is not recovery; the remote description
+                    // must be applied successfully before we wait for ICE.
                     val answered = withTimeoutOrNull(10000) { deferred.await() } == true
-                    if (answered) {
-                        delay(5000)
+                    if (!answered) {
+                        continue
+                    }
+                    currentNegotiationCompleted = true
+                    // Wait for ICE to actually reach CONNECTED/COMPLETED.
+                    val connected = withTimeoutOrNull(10000) {
+                        recoveryIceConnectedDeferred?.await()
+                    } == true
+                    if (connected) {
+                        recovered = true
                     }
                 } else {
                     // Responder already processes the offer via the socket.
                     // Wait for ICE to recover or time out.
-                    delay(5000)
+                    recoveryIceConnectedDeferred = CompletableDeferred()
+                    val connected = withTimeoutOrNull(15000) {
+                        recoveryIceConnectedDeferred?.await()
+                    } == true
+                    if (connected) {
+                        recovered = true
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -772,6 +809,14 @@ class CallRepository(
         }
         if (recoveryId != recoveryGeneration) return
         if (session?.callId != callId) return
+        if (recovered) {
+            isRestarting = false
+            _isReconnecting.value = false
+            recoveryJob = null
+            recoveryIceConnectedDeferred = null
+            restartAnswerDeferred = null
+            return
+        }
         try {
             tokens.withToken { token -> api.end(token, callId) }
         } catch (_: Exception) {
@@ -804,6 +849,8 @@ class CallRepository(
         _isReconnecting.value = false
         restartAnswerDeferred?.complete(false)
         restartAnswerDeferred = null
+        recoveryIceConnectedDeferred?.complete(false)
+        recoveryIceConnectedDeferred = null
     }
 
     private fun onNetworkChanged(available: Boolean) {
@@ -1043,8 +1090,12 @@ class CallRepository(
                 if (event.restartId != activeRestartId || event.generation != activeGeneration) return
                 if (restartAnswerApplied) return
                 restartAnswerApplied = true
-                engine?.setRemoteDescription(event.sdpAnswer)
-                restartAnswerDeferred?.complete(true)
+                val deferred = restartAnswerDeferred
+                engine?.setRemoteDescription(
+                    event.sdpAnswer,
+                    onSuccess = { deferred?.complete(true) },
+                    onFailure = { deferred?.complete(false) },
+                ) ?: deferred?.complete(false)
             }
             else -> Unit
         }

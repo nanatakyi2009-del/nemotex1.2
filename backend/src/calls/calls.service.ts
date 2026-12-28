@@ -298,6 +298,14 @@ export class CallsService {
       call.restartState === 'PENDING_ANSWER';
     const expired = live && this.isRestartExpired(call, now);
 
+    // A fresh restart has never been initiated for this call. The original
+    // caller is the preferred initiator; the callee may only fall back after
+    // an actual server-side expiry of a prior restart.
+    const fresh = call.restartState === 'NONE' && call.restartGeneration === 0;
+    if (fresh && userId !== call.callerId) {
+      throw new ConflictException('Only the original caller can start a fresh restart');
+    }
+
     // A live, unexpired restart keeps its current owner. Re-reading the grant
     // is idempotent for that owner; everyone else must wait for expiry.
     if (live && !expired) {

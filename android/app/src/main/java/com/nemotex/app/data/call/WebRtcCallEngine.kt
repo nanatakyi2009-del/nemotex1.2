@@ -204,18 +204,27 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         )
     }
 
-    override fun setRemoteDescription(sdpAnswer: String) {
-        val pc = peerConnection ?: return
+    override fun setRemoteDescription(
+        sdpAnswer: String,
+        onSuccess: () -> Unit,
+        onFailure: () -> Unit,
+    ) {
+        val pc = peerConnection ?: run {
+            onFailure()
+            return
+        }
         pc.setRemoteDescription(
             object : SimpleSdpObserver() {
                 override fun onSetSuccess() {
                     remoteDescriptionSet = true
                     attachRemoteVideo(pc)
                     flushRemoteCandidates()
+                    onSuccess()
                 }
 
                 override fun onSetFailure(error: String?) {
                     onFailed?.invoke()
+                    onFailure()
                 }
             },
             SessionDescription(SessionDescription.Type.ANSWER, sdpAnswer),
@@ -254,6 +263,7 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         setCallbacks(onIceCandidate, onFailed)
         currentRestartId = restartId
         currentGeneration = generation
+        pendingRemoteCandidates.clear()
         val pc = peerConnection ?: throw IllegalStateException("Call is not prepared")
         pc.restartIce()
         pc.createOffer(
