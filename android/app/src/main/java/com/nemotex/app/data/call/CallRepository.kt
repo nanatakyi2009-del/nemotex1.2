@@ -129,6 +129,7 @@ class CallRepository(
     private var networkJob: Job? = null
     private var disconnectedJob: Job? = null
     private var recoveryJob: Job? = null
+    private var recoveryGeneration: Int = 0
     private var restartAnswerDeferred: CompletableDeferred<Boolean>? = null
     private val completedActions = mutableSetOf<String>()
     private val _autoAcceptCallId = MutableStateFlow<String?>(null)
@@ -671,30 +672,37 @@ class CallRepository(
     }
 
     private fun startRecoveryIfNeeded() {
-        if (isRestarting) return
         if (_state.value !is CallState.Active) return
         scope.launch {
-            restartMutex.withLock {
-                if (isRestarting) return@withLock
-                isRestarting = true
+            val shouldStart = restartMutex.withLock {
+                if (isRestarting) false else {
+                    isRestarting = true
+                    true
+                }
             }
+            if (!shouldStart) return@launch
+            val thisGeneration = ++recoveryGeneration
             _isReconnecting.value = true
             recoveryJob?.cancel()
-            recoveryJob = scope.launch { runRecovery() }
+            recoveryJob = scope.launch { runRecovery(thisGeneration) }
         }
     }
 
-    private suspend fun runRecovery() {
+    private suspend fun runRecovery(recoveryId: Int) {
         val callId = session?.callId ?: run {
             reset(R.string.error_call_lost)
             return
         }
+        // A newer recovery job supersedes this one; do not touch call state.
+        if (recoveryId != recoveryGeneration) return
         val incoming = session?.incoming ?: false
         weOwnCurrentRestart = false
         val startedAt = System.currentTimeMillis()
         var attempt = 0
         try {
             while (attempt < 3 && System.currentTimeMillis() - startedAt < 30000) {
+                if (recoveryId != recoveryGeneration) return
+                if (session?.callId != callId || _state.value !is CallState.Active) return
                 attempt++
                 val backoff = when (attempt) {
                     1 -> 0L
@@ -762,6 +770,8 @@ class CallRepository(
         } catch (_: Exception) {
             // Swallow non-cancellation errors; recovery still fails below.
         }
+        if (recoveryId != recoveryGeneration) return
+        if (session?.callId != callId) return
         try {
             tokens.withToken { token -> api.end(token, callId) }
         } catch (_: Exception) {

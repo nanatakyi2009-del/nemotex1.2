@@ -274,8 +274,17 @@ export class CallsService {
 
   /**
    * Server-authoritative restart ownership. The original caller is preferred.
-   * A generation is granted only when no restart is pending or the previous one
-   * has expired. The same participant can re-read an active grant idempotently.
+   *
+   * Ownership rules, all applied synchronously so two requests cannot both
+   * receive a new grant:
+   * - A live restart is owned by exactly one participant. The owner may re-read
+   *   its grant idempotently, but nobody may take it over before it expires.
+   * - A fresh restart (state NONE) is granted only to the original caller.
+   * - An expired restart, or a completed one, may be replaced by a new grant.
+   *   The replacement gets a new restart id and a higher generation, so the
+   *   previous owner can no longer submit an offer or answer for the old id.
+   * - The first request that replaces an expired restart wins; a later request
+   *   sees a live restart and is rejected, so takeover ownership cannot split.
    */
   beginIceRestart(
     userId: string,
@@ -284,51 +293,34 @@ export class CallsService {
     const call = this.findForParticipant(userId, callId);
     if (call.status !== 'ACTIVE') throw new ConflictException('Call is not active');
     const now = Date.now();
-    const expired =
-      call.restartExpiresAt === null || call.restartExpiresAt.getTime() < now;
-    const pending =
-      call.restartState !== 'NONE' &&
-      call.restartState !== 'COMPLETED' &&
-      !expired;
-    if (pending && call.restartInitiatorId !== userId) {
-      // Caller is preferred: a callee may not take over an active restart.
-      if (userId !== call.callerId) {
-        throw new ForbiddenException('Original caller is the preferred restart initiator');
+    const live =
+      call.restartState === 'PENDING_OFFER' ||
+      call.restartState === 'PENDING_ANSWER';
+    const expired = live && this.isRestartExpired(call, now);
+
+    // A live, unexpired restart keeps its current owner. Re-reading the grant
+    // is idempotent for that owner; everyone else must wait for expiry.
+    if (live && !expired) {
+      if (call.restartInitiatorId === userId && call.restartId) {
+        return { restartId: call.restartId, generation: call.restartGeneration };
       }
-      // Caller may take over a callee-owned restart.
-      if (call.restartInitiatorId !== call.callerId) {
-        // allowed takeover by caller
-      } else {
-        throw new ConflictException('Another participant owns the restart');
-      }
+      throw new ConflictException('Another participant owns the restart');
     }
-    if (pending && call.restartInitiatorId === userId) {
-      // idempotent re-read; no new grant
-    }
-    const canGrant =
-      call.restartState === 'NONE' ||
-      call.restartState === 'COMPLETED' ||
-      expired;
-    // Original caller preference: callee may only begin when no caller-owned
-    // restart is pending. A callee begin with no pending restart is allowed
-    // only as a takeover after expiry.
-    if (canGrant && userId !== call.callerId && !expired && call.restartState !== 'COMPLETED') {
-      // Fresh (NONE) start by callee: prefer caller; reject unless caller absent.
-      throw new ForbiddenException('Original caller is the preferred restart initiator');
-    }
-    if (canGrant) {
-      call.restartGeneration += 1;
-      call.restartId = randomUUID();
-      call.restartInitiatorId = userId;
-      call.restartState = 'PENDING_OFFER';
-      call.restartExpiresAt = new Date(now + RESTART_OFFER_TIMEOUT_MS);
-      call.restartOffer = null;
-      call.restartAnswer = null;
-    }
-    if (!call.restartId || !call.restartInitiatorId) {
-      throw new ConflictException('Restart is not available');
-    }
+
+    // Grant a new generation. This also replaces an expired restart, which
+    // revokes the previous owner's id and generation atomically.
+    call.restartGeneration += 1;
+    call.restartId = randomUUID();
+    call.restartInitiatorId = userId;
+    call.restartState = 'PENDING_OFFER';
+    call.restartExpiresAt = new Date(now + RESTART_OFFER_TIMEOUT_MS);
+    call.restartOffer = null;
+    call.restartAnswer = null;
     return { restartId: call.restartId, generation: call.restartGeneration };
+  }
+
+  private isRestartExpired(call: CallRecord, now: number): boolean {
+    return call.restartExpiresAt !== null && call.restartExpiresAt.getTime() <= now;
   }
 
   /**
@@ -352,7 +344,7 @@ export class CallsService {
       throw new ConflictException('Stale or unknown restart');
     }
     const now = Date.now();
-    if (call.restartExpiresAt && call.restartExpiresAt.getTime() < now) {
+    if (this.isRestartExpired(call, now)) {
       throw new ConflictException('Restart offer timed out');
     }
     if (call.restartState === 'PENDING_ANSWER') {
@@ -398,7 +390,7 @@ export class CallsService {
       throw new ConflictException('Stale or unknown restart');
     }
     const now = Date.now();
-    if (call.restartExpiresAt && call.restartExpiresAt.getTime() < now) {
+    if (this.isRestartExpired(call, now)) {
       throw new ConflictException('Restart answer timed out');
     }
     if (call.restartState === 'COMPLETED') {
