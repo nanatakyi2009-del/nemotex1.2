@@ -12,7 +12,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Handles the Accept and Decline actions of the incoming-call notification.
+ * Handles the Decline action of the incoming-call notification. Accept uses a
+ * direct Activity PendingIntent instead, so this receiver never starts an
+ * Activity or any other trampoline.
  *
  * It uses goAsync() so the broadcast stays alive until the call repository
  * finishes the network work. Cold start works because the application creates
@@ -71,14 +73,13 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION_ACCEPT = "com.nemotex.app.action.ACCEPT_CALL"
         const val ACTION_DECLINE = "com.nemotex.app.action.DECLINE_CALL"
         const val EXTRA_CALL_ID = "callId"
         internal const val ACTION_TIMEOUT_MS = 9_000L
         private const val TAG = "IncomingCallAction"
 
         internal fun isSupportedAction(action: String?): Boolean =
-            action == ACTION_ACCEPT || action == ACTION_DECLINE
+            action == ACTION_DECLINE
 
         /**
          * Runs one notification action to completion. Returns false when the
@@ -87,11 +88,6 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
         internal suspend fun dispatch(action: String?, callId: String?): Boolean {
             if (callId.isNullOrBlank()) return false
             return when (action) {
-                ACTION_ACCEPT -> {
-                    val handler = CallServiceBridge.acceptCall ?: return false
-                    handler(callId)
-                    true
-                }
                 ACTION_DECLINE -> {
                     val handler = CallServiceBridge.declineCall ?: return false
                     handler(callId)

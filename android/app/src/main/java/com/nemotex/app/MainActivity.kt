@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -18,10 +19,14 @@ import com.nemotex.app.ui.theme.NemotexTheme
 
 class MainActivity : ComponentActivity() {
     private val notificationTarget = PendingNotificationTarget()
+    private val mainViewModel: MainViewModel by viewModels {
+        MainViewModel.factory((application as NemotexApplication).container.callRepository)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         notificationTarget.onNotificationOpened(NotificationTap.conversationId(intent))
+        mainViewModel.handleCreateIntent(intent, savedInstanceState)
         val container = (application as NemotexApplication).container
         setContent {
             val pendingConversation by notificationTarget.id.collectAsState()
@@ -55,5 +60,6 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         notificationTarget.onNotificationOpened(NotificationTap.conversationId(intent))
+        mainViewModel.handleNewIntent(intent)
     }
 }

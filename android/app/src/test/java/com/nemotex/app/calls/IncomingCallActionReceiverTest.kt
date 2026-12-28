@@ -21,7 +21,6 @@ import java.util.concurrent.atomic.AtomicReference
 class IncomingCallActionReceiverTest {
     @After
     fun clearBridge() {
-        CallServiceBridge.acceptCall = null
         CallServiceBridge.declineCall = null
         CallServiceBridge.endCall = null
     }
@@ -31,14 +30,14 @@ class IncomingCallActionReceiverTest {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val finished = AtomicBoolean(false)
-        CallServiceBridge.acceptCall = { callId ->
+        CallServiceBridge.declineCall = { callId ->
             assertEquals("call-1", callId)
             started.countDown()
             release.await(5, TimeUnit.SECONDS)
             finished.set(true)
         }
         val intent = Intent(RuntimeEnvironment.getApplication(), IncomingCallActionReceiver::class.java).apply {
-            action = IncomingCallActionReceiver.ACTION_ACCEPT
+            action = IncomingCallActionReceiver.ACTION_DECLINE
             putExtra(IncomingCallActionReceiver.EXTRA_CALL_ID, "call-1")
         }
 
@@ -87,14 +86,14 @@ class IncomingCallActionReceiverTest {
         assertTrue(IncomingCallActionReceiver.dispatch(IncomingCallActionReceiver.ACTION_DECLINE, "call-3"))
         assertEquals("call-3", seen.get())
         assertFalse(IncomingCallActionReceiver.dispatch("unknown", "call-3"))
-        assertFalse(IncomingCallActionReceiver.dispatch(IncomingCallActionReceiver.ACTION_ACCEPT, "  "))
+        assertFalse(IncomingCallActionReceiver.dispatch(IncomingCallActionReceiver.ACTION_DECLINE, "  "))
     }
 
     @Test
     fun pendingResultFinishesWhenTheActionTakesUnusuallyLong() {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
-        CallServiceBridge.acceptCall = {
+        CallServiceBridge.declineCall = {
             started.countDown()
             // Simulates a slow recovery request that outlives the broadcast.
             release.await(5, TimeUnit.SECONDS)
@@ -102,7 +101,7 @@ class IncomingCallActionReceiverTest {
         val finished = AtomicBoolean(false)
 
         IncomingCallActionReceiver().handleAction(
-            action = IncomingCallActionReceiver.ACTION_ACCEPT,
+            action = IncomingCallActionReceiver.ACTION_DECLINE,
             callId = "call-slow",
             finishAction = { finished.set(true) },
             timeoutMs = 100,
@@ -118,7 +117,7 @@ class IncomingCallActionReceiverTest {
     @Test
     fun unsupportedActionDoesNothing() {
         val called = AtomicBoolean(false)
-        CallServiceBridge.acceptCall = { called.set(true) }
+        CallServiceBridge.declineCall = { called.set(true) }
         val intent = Intent(RuntimeEnvironment.getApplication(), IncomingCallActionReceiver::class.java).apply {
             action = "other.action"
             putExtra(IncomingCallActionReceiver.EXTRA_CALL_ID, "call-4")

@@ -114,11 +114,9 @@ class AppContainer(context: Context) {
     )
 
     init {
-        // Suspend directly to the repository so a notification action
-        // receiver waits for the server response before it finishes.
-        com.nemotex.app.calls.CallServiceBridge.acceptCall = { callId ->
-            callRepository.acceptFromNotification(callId)
-        }
+        // Suspend directly to the repository so the decline notification
+        // receiver waits for the server response before it finishes. Accept
+        // comes from MainActivity and calls the repository directly.
         com.nemotex.app.calls.CallServiceBridge.declineCall = { callId ->
             callRepository.declineFromNotification(callId)
         }

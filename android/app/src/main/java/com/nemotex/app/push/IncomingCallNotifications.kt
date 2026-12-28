@@ -17,8 +17,15 @@ object IncomingCallNotifications {
     const val EXTRA_CONVERSATION_ID = "incomingConversationId"
     const val EXTRA_CALLER_NAME = "incomingCallerName"
     const val EXTRA_CALL_KIND = "incomingCallKind"
+    const val ACTION_ACCEPT_CALL = "com.nemotex.app.action.ACCEPT_INCOMING_CALL"
 
     fun channel(): String = FirebasePush.INCOMING_CALL_CHANNEL_ID
+
+    /** Returns the call id when the Activity intent is an incoming-call Accept action. */
+    fun acceptCallId(intent: Intent?): String? {
+        if (intent?.action != ACTION_ACCEPT_CALL) return null
+        return intent.getStringExtra(EXTRA_CALL_ID)?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     fun canUseFullScreenIntent(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
@@ -62,11 +69,15 @@ object IncomingCallNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val acceptIntent = Intent(context, IncomingCallActionReceiver::class.java).apply {
-            action = IncomingCallActionReceiver.ACTION_ACCEPT
-            putExtra(IncomingCallActionReceiver.EXTRA_CALL_ID, callId)
+        // Accept goes straight to MainActivity. A receiver must not start an
+        // Activity, because Android 12+ blocks notification trampolines.
+        val acceptIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_ACCEPT_CALL
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_CALL_ID, callId)
         }
-        val acceptPending = PendingIntent.getBroadcast(
+        val acceptPending = PendingIntent.getActivity(
             context,
             callId.hashCode() + 1,
             acceptIntent,

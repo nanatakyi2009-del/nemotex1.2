@@ -18,8 +18,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import android.content.Context
-import android.content.Intent
-import com.nemotex.app.MainActivity
 import com.nemotex.app.calls.CallForegroundService
 import com.nemotex.app.push.IncomingCallNotifications
 import kotlinx.coroutines.sync.Mutex
@@ -285,10 +283,12 @@ class CallRepository(
     }
 
     /**
-     * Handles the Accept notification action. It works when the socket event
-     * was missed and after process recreation: the call detail is reloaded
-     * from the authenticated backend and the call screen is opened. The screen
-     * asks for runtime permissions and then accepts the call.
+     * Handles the Accept notification action. MainActivity delivers the
+     * notification intent directly, so this never launches an Activity. It
+     * works when the socket event was missed and after process recreation: the
+     * call detail is reloaded from the authenticated backend and the existing
+     * call navigation shows the call screen. The screen asks for runtime
+     * permissions and then accepts the call.
      */
     suspend fun acceptFromNotification(callId: String) {
         // A separate key from accept(callId): opening the screen must not block
@@ -302,7 +302,6 @@ class CallRepository(
             }
             _errorRes.value = null
             _autoAcceptCallId.value = callId
-            openCallScreen()
             addCompletedKey(actionKey)
         }
     }
@@ -399,15 +398,6 @@ class CallRepository(
         val created = runCatching { Instant.parse(call.createdAt).toEpochMilli() }.getOrNull()
             ?: return false
         return System.currentTimeMillis() > created + timeout
-    }
-
-    private fun openCallScreen() {
-        val context = appContext ?: return
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        runCatching { context.startActivity(intent) }
     }
 
     private fun startForegroundServiceIfPossible(session: CallSession) {
