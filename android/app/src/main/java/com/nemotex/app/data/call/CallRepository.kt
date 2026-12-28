@@ -538,12 +538,14 @@ class CallRepository(
 
     private fun onLocalIce(candidate: IceCandidateDto) {
         val callId = session?.callId
-        // The engine tags candidates with the negotiation that produced them via
-        // ufrag. Never inherit the active restart identity for an untagged
-        // candidate: an old or not-yet-registered candidate must not be
-        // mislabeled as the current restart. Untagged candidates are sent as-is
-        // (and ignored by the peer during an active restart) rather than being
-        // silently reassigned.
+        // The engine tags candidates by ufrag. A candidate that is still
+        // untagged here has no usable ufrag (or was buffered and later flushed
+        // with an identity). Never inherit the active restart identity.
+        // During an active restart, an untagged candidate is not submitted to
+        // an endpoint that rejects candidates without restart metadata.
+        if (candidate.restartId == null && candidate.generation == null && isRestarting) {
+            return
+        }
         val tagged = candidate
         if (callId == null) {
             pendingLocalIce += tagged

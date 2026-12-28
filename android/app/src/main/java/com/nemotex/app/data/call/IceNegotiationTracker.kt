@@ -7,15 +7,16 @@ import com.nemotex.app.data.remote.IceCandidateDto
  * queues. This is pure Kotlin so unit tests can exercise the real queue and
  * identity rules without Android WebRTC.
  *
- * Candidate identity rules:
+ * Local candidate identity rules:
  * - A local candidate is tagged only when its ICE ufrag can be mapped to a
- *   local description that was registered with [onLocalDescription].
- * - There is no fallback to the most recently registered negotiation. A
- *   candidate that cannot be associated with a registered negotiation keeps
- *   its existing (usually null) identity instead of being mislabeled.
- * - Initial-call candidates therefore keep null restart metadata.
+ *   local description registered with [onLocalDescription].
+ * - A candidate whose ufrag is identifiable but not yet registered is buffered
+ *   and flushed (with the correct identity) when that ufrag is registered.
+ * - There is no fallback to the most recently registered negotiation.
+ * - A candidate with no usable ufrag is never assigned an identity. It is
+ *   returned untagged; callers decide whether to submit it.
  * - Unknown or missing ufrags are never silently assigned to an active
- *   restart; such candidates are left untagged and handled safely by callers.
+ *   restart.
  */
 class IceNegotiationTracker {
     data class NegotiationKey(val restartId: String?, val generation: Long?)
@@ -30,6 +31,8 @@ class IceNegotiationTracker {
     private data class LocalIdentity(val restartId: String?, val generation: Long?)
 
     private val localUfragIdentities = mutableMapOf<String, LocalIdentity>()
+    private val pendingLocalCandidates = mutableMapOf<String, MutableList<IceCandidateDto>>()
+    private val seenLocalCandidates = mutableSetOf<String>()
     private var activeRemoteKey: NegotiationKey? = null
     private var installedRemoteKey: NegotiationKey? = null
     private val pending = mutableMapOf<NegotiationKey, MutableList<IceCandidateDto>>()
@@ -37,6 +40,8 @@ class IceNegotiationTracker {
 
     fun reset() {
         localUfragIdentities.clear()
+        pendingLocalCandidates.clear()
+        seenLocalCandidates.clear()
         activeRemoteKey = null
         installedRemoteKey = null
         pending.clear()
@@ -44,29 +49,62 @@ class IceNegotiationTracker {
     }
 
     /**
-     * Records the identity of a local description. Candidates are later tagged
-     * by the ufrag in their SDP, so a delayed callback from an older negotiation
-     * keeps the older identity even after a newer negotiation starts.
-     *
-     * If the SDP has no ice-ufrag, no mapping is recorded and candidates from
-     * that negotiation cannot be identified by ufrag.
+     * Registers a local description's identity. Returns any buffered local
+     * candidates whose ufrag matches and flushes them with that identity.
      */
-    fun onLocalDescription(sdp: String, restartId: String?, generation: Long?) {
+    fun onLocalDescription(sdp: String, restartId: String?, generation: Long?): List<IceCandidateDto> {
         val identity = LocalIdentity(restartId, generation)
-        parseUfrag(sdp)?.let { localUfragIdentities[it] = identity }
+        val ufrag = parseUfrag(sdp)
+        if (ufrag != null) {
+            localUfragIdentities[ufrag] = identity
+        }
+        if (ufrag == null) return emptyList()
+        val buffered = pendingLocalCandidates.remove(ufrag) ?: return emptyList()
+        val flushed = mutableListOf<IceCandidateDto>()
+        for (candidate in buffered) {
+            flushed += candidate.copy(
+                restartId = identity.restartId,
+                generation = identity.generation,
+            )
+        }
+        return flushed
     }
 
     /**
-     * Tags a locally gathered candidate with the negotiation that produced it.
-     *
-     * Returns the candidate unchanged when its ufrag is missing or unknown, so
-     * a candidate is never assigned a restart identity merely because that
-     * identity happens to be the latest one. This also covers candidates that
-     * arrive before their local description has been registered.
+     * Discards buffered candidates for a failed local description. When [sdp]
+     * is null, discards all buffered local candidates.
      */
-    fun tagLocalCandidate(candidate: IceCandidateDto): IceCandidateDto {
+    fun onLocalDescriptionFailed(sdp: String? = null) {
+        val ufrag = sdp?.let { parseUfrag(it) }
+        if (ufrag != null) {
+            pendingLocalCandidates.remove(ufrag)
+        } else if (sdp == null) {
+            pendingLocalCandidates.clear()
+        }
+    }
+
+    /**
+     * Tags a locally gathered candidate. Returns the candidate to send now,
+     * or null when it is buffered for later flushing or is a duplicate.
+     */
+    fun tagLocalCandidate(candidate: IceCandidateDto): IceCandidateDto? {
         val ufrag = parseCandidateUfrag(candidate.candidate)
-        val identity = ufrag?.let { localUfragIdentities[it] } ?: return candidate
+        val key = localDedupKey(candidate)
+        if (!seenLocalCandidates.add(key)) {
+            // Duplicate candidate: do not send again.
+            return null
+        }
+        if (ufrag == null) {
+            // No usable ufrag: never assign an identity. Already deduped above.
+            return candidate
+        }
+        val identity = localUfragIdentities[ufrag]
+        if (identity == null) {
+            // Identifiable but not yet registered: buffer until registration.
+            pendingLocalCandidates.getOrPut(ufrag) { mutableListOf() } += candidate
+            // Keep the dedup entry so repeats do not re-buffer.
+            return null
+        }
         return candidate.copy(
             restartId = identity.restartId,
             generation = identity.generation,
@@ -104,8 +142,11 @@ class IceNegotiationTracker {
     }
 
     private fun parseUfrag(sdp: String): String? =
-        Regex("a=ice-ufrag:(\\S+)").find(sdp)?.groupValues?.getOrNull(1)
+        Regex("a=ice-ufrag:([^\\s\\\\]+)").find(sdp)?.groupValues?.getOrNull(1)
 
     private fun parseCandidateUfrag(candidate: String): String? =
-        Regex("(?:^|\\s)ufrag\\s+(\\S+)").find(candidate)?.groupValues?.getOrNull(1)
+        Regex("(?:^|\\s)ufrag\\s+([^\\s\\\\]+)").find(candidate)?.groupValues?.getOrNull(1)
+
+    private fun localDedupKey(candidate: IceCandidateDto): String =
+        "${candidate.candidate}|${candidate.sdpMid}|${candidate.sdpMLineIndex}"
 }

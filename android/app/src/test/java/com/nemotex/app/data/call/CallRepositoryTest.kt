@@ -750,4 +750,33 @@ class CallRepositoryTest {
         engine.iceStateCallback?.invoke(org.webrtc.PeerConnection.IceConnectionState.CONNECTED)
         assertFalse(repository.isReconnecting.value)
     }
+
+    @Test
+    fun untaggedLocalCandidateIsNotSubmittedDuringActiveRestart() = runTest {
+        val repository = repository()
+        repository.startCall("conv-1", "AUDIO", "Bob")
+        engine.localDescription!!("offer-sdp")
+        socket.emit(ChatSocketEvent.CallAnswered("call-1", "answer-sdp"))
+        assertTrue(repository.state.value is CallState.Active)
+
+        socket.emit(ChatSocketEvent.CallIceRestart("call-1", "rid-1", 1L, "offer-sdp"))
+        assertTrue(repository.isReconnecting.value)
+
+        engine.iceCallback!!(IceCandidateDto("cand-no-ufrag", "0", 0))
+        assertTrue(api.iceSent.none { it.second.candidate == "cand-no-ufrag" })
+    }
+
+    @Test
+    fun taggedLocalCandidateIsSubmittedDuringActiveRestart() = runTest {
+        val repository = repository()
+        repository.startCall("conv-1", "AUDIO", "Bob")
+        engine.localDescription!!("offer-sdp")
+        socket.emit(ChatSocketEvent.CallAnswered("call-1", "answer-sdp"))
+        assertTrue(repository.state.value is CallState.Active)
+
+        socket.emit(ChatSocketEvent.CallIceRestart("call-1", "rid-1", 1L, "offer-sdp"))
+
+        engine.iceCallback!!(IceCandidateDto("cand-tagged", "0", 0, restartId = "rid-1", generation = 1L))
+        assertTrue(api.iceSent.any { it.second.candidate == "cand-tagged" && it.second.restartId == "rid-1" && it.second.generation == 1L })
+    }
 }

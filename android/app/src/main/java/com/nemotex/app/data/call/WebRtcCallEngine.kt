@@ -130,11 +130,13 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
                     pc.setLocalDescription(
                         object : SimpleSdpObserver() {
                             override fun onSetSuccess() {
-                                tracker.onLocalDescription(description.description, identityRestartId, identityGeneration)
+                                val flushed = tracker.onLocalDescription(description.description, identityRestartId, identityGeneration)
+                                flushed.forEach { candidate -> onIceCandidate?.invoke(candidate) }
                                 onLocalDescription(description.description)
                             }
 
                             override fun onSetFailure(error: String?) {
+                                tracker.onLocalDescriptionFailed(description.description)
                                 onFailed()
                             }
                         },
@@ -175,11 +177,13 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
                                 pc.setLocalDescription(
                                     object : SimpleSdpObserver() {
                                         override fun onSetSuccess() {
-                                            tracker.onLocalDescription(description.description, identityRestartId, identityGeneration)
+                                            val flushed = tracker.onLocalDescription(description.description, identityRestartId, identityGeneration)
+                                            flushed.forEach { candidate -> onIceCandidate?.invoke(candidate) }
                                             onLocalDescription(description.description)
                                         }
 
                                         override fun onSetFailure(error: String?) {
+                                            tracker.onLocalDescriptionFailed(description.description)
                                             onFailed()
                                         }
                                     },
@@ -278,11 +282,13 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
                     pc.setLocalDescription(
                         object : SimpleSdpObserver() {
                             override fun onSetSuccess() {
-                                tracker.onLocalDescription(description.description, restartId, generation)
+                                val flushed = tracker.onLocalDescription(description.description, restartId, generation)
+                                flushed.forEach { candidate -> onIceCandidate?.invoke(candidate) }
                                 onLocalDescription(description.description)
                             }
 
                             override fun onSetFailure(error: String?) {
+                                tracker.onLocalDescriptionFailed(description.description)
                                 onFailed()
                             }
                         },
@@ -435,7 +441,7 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
                     sdpMid = it.sdpMid,
                     sdpMLineIndex = it.sdpMLineIndex,
                 )
-                onIceCandidate?.invoke(tracker.tagLocalCandidate(dto))
+                tracker.tagLocalCandidate(dto)?.let { onIceCandidate?.invoke(it) }
             }
         }
 
