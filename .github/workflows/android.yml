@@ -31,7 +31,7 @@ jobs:
           java-version: 17
           cache: gradle
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
       - name: Install Android SDK packages
@@ -118,7 +118,7 @@ jobs:
           java-version: 17
           cache: gradle
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
       - name: Install Android SDK packages
