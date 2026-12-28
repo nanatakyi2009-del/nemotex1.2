@@ -60,6 +60,22 @@ sealed interface ChatSocketEvent {
         val candidate: String,
         val sdpMid: String?,
         val sdpMLineIndex: Int?,
+        val restartId: String? = null,
+        val generation: Long? = null,
+    ) : ChatSocketEvent
+    /** ICE restart offer from the peer. */
+    data class CallIceRestart(
+        val callId: String,
+        val restartId: String,
+        val generation: Long,
+        val sdpOffer: String,
+    ) : ChatSocketEvent
+    /** ICE restart answer from the peer. */
+    data class CallIceRestartAnswered(
+        val callId: String,
+        val restartId: String,
+        val generation: Long,
+        val sdpAnswer: String,
     ) : ChatSocketEvent
 }
 
@@ -129,6 +145,20 @@ object RealtimeEvents {
                     candidate = root["candidate"]?.jsonPrimitive?.content ?: return null,
                     sdpMid = root["sdpMid"]?.jsonPrimitive?.contentOrNull,
                     sdpMLineIndex = root["sdpMLineIndex"]?.jsonPrimitive?.content?.toIntOrNull(),
+                    restartId = root["restartId"]?.jsonPrimitive?.contentOrNull,
+                    generation = root["generation"]?.jsonPrimitive?.content?.toLongOrNull(),
+                )
+                "call.ice_restart" -> ChatSocketEvent.CallIceRestart(
+                    callId = root["callId"]?.jsonPrimitive?.content ?: return null,
+                    restartId = root["restartId"]?.jsonPrimitive?.content ?: return null,
+                    generation = root["generation"]?.jsonPrimitive?.content?.toLongOrNull() ?: return null,
+                    sdpOffer = root["sdpOffer"]?.jsonPrimitive?.content ?: return null,
+                )
+                "call.ice_restart_answered" -> ChatSocketEvent.CallIceRestartAnswered(
+                    callId = root["callId"]?.jsonPrimitive?.content ?: return null,
+                    restartId = root["restartId"]?.jsonPrimitive?.content ?: return null,
+                    generation = root["generation"]?.jsonPrimitive?.content?.toLongOrNull() ?: return null,
+                    sdpAnswer = root["sdpAnswer"]?.jsonPrimitive?.content ?: return null,
                 )
                 else -> null
             }

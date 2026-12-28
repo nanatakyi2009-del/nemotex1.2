@@ -18,7 +18,14 @@ import {
   CallConfigView,
   CALL_CONFIG,
 } from './calls.config';
-import { AnswerCallDto, CallKind, IceCandidateDto, StartCallDto } from './calls.dto';
+import {
+  AnswerCallDto,
+  CallKind,
+  IceCandidateDto,
+  IceRestartAnswerDto,
+  IceRestartOfferDto,
+  StartCallDto,
+} from './calls.dto';
 
 export type CallStatus = 'RINGING' | 'ACTIVE' | 'ENDED' | 'DECLINED';
 
@@ -56,9 +63,18 @@ interface CallRecord extends CallView {
   caller: CallCaller;
   offer: string;
   answer: string | null;
+  restartGeneration: number;
+  restartId: string | null;
+  restartInitiatorId: string | null;
+  restartState: 'NONE' | 'PENDING_OFFER' | 'PENDING_ANSWER' | 'COMPLETED';
+  restartExpiresAt: Date | null;
+  restartOffer: string | null;
+  restartAnswer: string | null;
 }
 
 const STALE_CALL_MS = 2 * 60 * 60 * 1000;
+const RESTART_OFFER_TIMEOUT_MS = 10_000;
+const RESTART_ANSWER_TIMEOUT_MS = 10_000;
 
 /**
  * Voice and video call signaling. Media travels directly between the two
@@ -134,6 +150,13 @@ export class CallsService {
       caller: from,
       offer: dto.sdpOffer,
       answer: null,
+      restartGeneration: 0,
+      restartId: null,
+      restartInitiatorId: null,
+      restartState: 'NONE',
+      restartExpiresAt: null,
+      restartOffer: null,
+      restartAnswer: null,
     };
     this.calls.set(call.id, call);
     this.realtime.emitToUsers([callee.userId], {
@@ -195,6 +218,8 @@ export class CallsService {
       candidate: dto.candidate,
       sdpMid: dto.sdpMid ?? null,
       sdpMLineIndex: dto.sdpMLineIndex ?? null,
+      restartId: dto.restartId ?? null,
+      generation: dto.generation ?? null,
     });
   }
 
@@ -221,6 +246,139 @@ export class CallsService {
       callId: call.id,
       reason: wasRinging && call.callerId === userId ? 'canceled' : 'ended',
     });
+  }
+
+  /**
+   * Server-authoritative restart ownership. The original caller is preferred.
+   * A generation is granted only when no restart is pending or the previous one
+   * has expired. The same participant can re-read an active grant idempotently.
+   */
+  beginIceRestart(
+    userId: string,
+    callId: string,
+  ): { restartId: string; generation: number } {
+    const call = this.findForParticipant(userId, callId);
+    if (call.status !== 'ACTIVE') throw new ConflictException('Call is not active');
+    const now = Date.now();
+    const expired =
+      call.restartExpiresAt === null || call.restartExpiresAt.getTime() < now;
+    if (
+      call.restartState !== 'NONE' &&
+      call.restartState !== 'COMPLETED' &&
+      !expired &&
+      call.restartInitiatorId !== userId
+    ) {
+      throw new ConflictException('Another participant owns the restart');
+    }
+    if (
+      call.restartState === 'NONE' ||
+      call.restartState === 'COMPLETED' ||
+      expired
+    ) {
+      call.restartGeneration += 1;
+      call.restartId = randomUUID();
+      call.restartInitiatorId = userId;
+      call.restartState = 'PENDING_OFFER';
+      call.restartExpiresAt = new Date(now + RESTART_OFFER_TIMEOUT_MS);
+      call.restartOffer = null;
+      call.restartAnswer = null;
+    }
+    if (!call.restartId || !call.restartInitiatorId) {
+      throw new ConflictException('Restart is not available');
+    }
+    return { restartId: call.restartId, generation: call.restartGeneration };
+  }
+
+  /**
+   * Relays a restart offer from the granted owner. Duplicate offers with the
+   * same restart ID and SDP are accepted idempotently.
+   */
+  submitIceRestartOffer(
+    userId: string,
+    callId: string,
+    dto: IceRestartOfferDto,
+  ): { restartId: string; generation: number } {
+    const call = this.findForParticipant(userId, callId);
+    if (call.status !== 'ACTIVE') throw new ConflictException('Call is not active');
+    if (call.restartInitiatorId !== userId) {
+      throw new ForbiddenException('Only the restart owner can send an offer');
+    }
+    if (
+      call.restartId !== dto.restartId ||
+      call.restartGeneration !== dto.generation
+    ) {
+      throw new ConflictException('Stale or unknown restart');
+    }
+    const now = Date.now();
+    if (call.restartExpiresAt && call.restartExpiresAt.getTime() < now) {
+      throw new ConflictException('Restart offer timed out');
+    }
+    if (call.restartState === 'PENDING_ANSWER') {
+      if (call.restartOffer === dto.sdpOffer) {
+        return { restartId: call.restartId, generation: call.restartGeneration };
+      }
+      throw new ConflictException('Restart offer already submitted');
+    }
+    if (call.restartState !== 'PENDING_OFFER') {
+      throw new ConflictException('Restart is not waiting for an offer');
+    }
+    call.restartOffer = dto.sdpOffer;
+    call.restartState = 'PENDING_ANSWER';
+    call.restartExpiresAt = new Date(now + RESTART_ANSWER_TIMEOUT_MS);
+    const peerId = call.callerId === userId ? call.calleeId : call.callerId;
+    this.realtime.emitToUsers([peerId], {
+      type: 'call.ice_restart',
+      callId: call.id,
+      restartId: dto.restartId,
+      generation: dto.generation,
+      sdpOffer: dto.sdpOffer,
+    });
+    return { restartId: dto.restartId, generation: dto.generation };
+  }
+
+  /**
+   * Relays a restart answer. The owner receives it and applies it locally.
+   */
+  submitIceRestartAnswer(
+    userId: string,
+    callId: string,
+    dto: IceRestartAnswerDto,
+  ): { restartId: string; generation: number } {
+    const call = this.findForParticipant(userId, callId);
+    if (call.status !== 'ACTIVE') throw new ConflictException('Call is not active');
+    if (call.restartInitiatorId === userId) {
+      throw new ForbiddenException('The restart owner cannot answer its own offer');
+    }
+    if (
+      call.restartId !== dto.restartId ||
+      call.restartGeneration !== dto.generation
+    ) {
+      throw new ConflictException('Stale or unknown restart');
+    }
+    const now = Date.now();
+    if (call.restartExpiresAt && call.restartExpiresAt.getTime() < now) {
+      throw new ConflictException('Restart answer timed out');
+    }
+    if (call.restartState === 'COMPLETED') {
+      if (call.restartAnswer === dto.sdpAnswer) {
+        return { restartId: call.restartId, generation: call.restartGeneration };
+      }
+      throw new ConflictException('Restart already answered');
+    }
+    if (call.restartState !== 'PENDING_ANSWER') {
+      throw new ConflictException('Restart is not waiting for an answer');
+    }
+    call.restartAnswer = dto.sdpAnswer;
+    call.restartState = 'COMPLETED';
+    call.restartExpiresAt = null;
+    this.realtime.emitToUsers([call.restartInitiatorId as string], {
+      type: 'call.ice_restart_answered',
+      callId: call.id,
+      restartId: dto.restartId,
+      generation: dto.generation,
+      sdpAnswer: dto.sdpAnswer,
+    });
+    return { restartId: dto.restartId, generation: dto.generation };
   }
 
   get(userId: string, callId: string): CallDetailView {

@@ -478,6 +478,9 @@ class ChatRepository(
             is ChatSocketEvent.CallDeclined,
             is ChatSocketEvent.CallEnded,
             is ChatSocketEvent.CallIce -> Unit
+            is ChatSocketEvent.CallIceRestart -> Unit
+            is ChatSocketEvent.CallIceRestartAnswered -> Unit
+            else -> Unit
         }
     }
 

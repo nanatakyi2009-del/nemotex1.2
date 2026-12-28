@@ -19,6 +19,7 @@ import com.nemotex.app.data.remote.ProfileDto
 import com.nemotex.app.data.remote.PublicUserDto
 import com.nemotex.app.data.remote.StartCallRequest
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -599,9 +600,9 @@ class CallRepositoryTest {
 
         engine.failed!!()
 
-        assertEquals(listOf("call-1"), api.ended)
-        assertEquals(CallState.Idle, repository.state.value)
-        assertEquals(R.string.error_call_lost, repository.errorRes.value)
+        // ICE failure now starts bounded recovery instead of ending immediately.
+        assertTrue(repository.isReconnecting.value)
+        assertEquals(CallState.Active::class, repository.state.value::class)
         assertNotNull(engine.iceServers)
     }
 }

@@ -8,11 +8,17 @@ import com.nemotex.app.data.remote.AnswerCallRequest
 import com.nemotex.app.data.remote.ApiException
 import com.nemotex.app.data.remote.CallApi
 import com.nemotex.app.data.remote.CallIceRequest
+import com.nemotex.app.data.remote.IceRestartAnswerRequest
+import com.nemotex.app.data.remote.IceRestartOfferRequest
 import com.nemotex.app.data.remote.IceCandidateDto
 import com.nemotex.app.data.remote.IceServerDto
 import com.nemotex.app.data.remote.StartCallRequest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +28,7 @@ import com.nemotex.app.calls.CallForegroundService
 import com.nemotex.app.push.IncomingCallNotifications
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.webrtc.PeerConnection
 import org.webrtc.SurfaceViewRenderer
 import java.time.Instant
 
@@ -47,6 +54,16 @@ interface CallMediaEngine {
     fun setRemoteDescription(sdpAnswer: String)
     fun addIceCandidate(candidate: IceCandidateDto)
     fun setMuted(muted: Boolean)
+    fun setIceStateListener(listener: ((org.webrtc.PeerConnection.IceConnectionState) -> Unit)?) {}
+    fun restartIce(
+        restartId: String,
+        generation: Long,
+        onLocalDescription: (String) -> Unit,
+        onIceCandidate: (IceCandidateDto) -> Unit,
+        onConnected: () -> Unit,
+        onFailed: () -> Unit,
+    ) {}
+    fun applyIceServers(iceServers: List<IceServerDto>): Boolean = false
     fun release()
 }
 
@@ -83,6 +100,8 @@ class CallRepository(
     val muted: StateFlow<Boolean> = _muted.asStateFlow()
     private val _errorRes = MutableStateFlow<Int?>(null)
     val errorRes: StateFlow<Int?> = _errorRes.asStateFlow()
+    private val _isReconnecting = MutableStateFlow(false)
+    val isReconnecting: StateFlow<Boolean> = _isReconnecting.asStateFlow()
 
     private var engine: CallMediaEngine? = null
     private var session: CallSession? = null
@@ -90,6 +109,19 @@ class CallRepository(
     private val pendingLocalIce = mutableListOf<IceCandidateDto>()
     private val pendingRemoteIce = mutableListOf<IceCandidateDto>()
     private val actionMutex = Mutex()
+    private var activeRestartId: String? = null
+    private var activeGeneration: Long = 0L
+    private var lastHandledRestartId: String? = null
+    private var lastIceState: PeerConnection.IceConnectionState? = null
+    private val restartMutex = Mutex()
+    private var isRestarting = false
+    private var turnExpiresAtMillis: Long? = null
+    private var turnRefreshJob: Job? = null
+    private var networkMonitor: NetworkMonitor? = null
+    private var networkJob: Job? = null
+    private var disconnectedJob: Job? = null
+    private var recoveryJob: Job? = null
+    private var restartAnswerDeferred: CompletableDeferred<Boolean>? = null
     private val completedActions = mutableSetOf<String>()
     private val _autoAcceptCallId = MutableStateFlow<String?>(null)
     val autoAcceptCallId: StateFlow<String?> = _autoAcceptCallId.asStateFlow()
@@ -99,6 +131,11 @@ class CallRepository(
         started = true
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             socket.events.collect { event -> onSocketEvent(event) }
+        }
+        if (appContext != null && networkMonitor == null) {
+            networkMonitor = NetworkMonitor(appContext) { available ->
+                scope.launch { onNetworkChanged(available) }
+            }
         }
     }
 
@@ -139,11 +176,14 @@ class CallRepository(
         session = newSession
         pendingLocalIce.clear()
         pendingRemoteIce.clear()
+        resetRecoveryState()
         val eng = engineFactory()
         engine = eng
         _state.value = CallState.Outgoing(newSession)
         try {
             eng.prepare(config.iceServers, video = kind == VIDEO)
+            turnExpiresAtMillis = parseEpochMillis(config.turnCredentialExpiresAt)
+            bindEngine(eng)
             eng.createOffer(
                 onLocalDescription = { sdpOffer ->
                     scope.launch {
@@ -171,7 +211,7 @@ class CallRepository(
                 },
                 onIceCandidate = ::onLocalIce,
                 onConnected = {},
-                onFailed = ::handleFailure,
+                onFailed = ::onEngineFailed,
             )
         } catch (error: Exception) {
             reset(R.string.error_call_failed)
@@ -206,6 +246,8 @@ class CallRepository(
             engine = eng
             try {
                 eng.prepare(config.iceServers, video = latest.session.kind == VIDEO)
+                turnExpiresAtMillis = parseEpochMillis(config.turnCredentialExpiresAt)
+                bindEngine(eng)
                 eng.acceptOffer(
                     sdpOffer = latest.sdpOffer,
                     onLocalDescription = { sdpAnswer ->
@@ -221,7 +263,7 @@ class CallRepository(
                     },
                     onIceCandidate = ::onLocalIce,
                     onConnected = {},
-                    onFailed = ::handleFailure,
+                    onFailed = ::onEngineFailed,
                 )
                 if (_state.value is CallState.Incoming) {
                     _state.value = CallState.Active(latest.session)
@@ -389,6 +431,7 @@ class CallRepository(
         session = newSession
         pendingLocalIce.clear()
         pendingRemoteIce.clear()
+        resetRecoveryState()
         _state.value = CallState.Incoming(newSession, offer)
         return true
     }
@@ -478,11 +521,15 @@ class CallRepository(
 
     private fun onLocalIce(candidate: IceCandidateDto) {
         val callId = session?.callId
+        val tagged = candidate.copy(
+            restartId = candidate.restartId ?: if (isRestarting) activeRestartId else null,
+            generation = candidate.generation ?: if (isRestarting) activeGeneration else null,
+        )
         if (callId == null) {
-            pendingLocalIce += candidate
+            pendingLocalIce += tagged
             return
         }
-        sendIce(callId, candidate)
+        sendIce(callId, tagged)
     }
 
     private fun sendIce(callId: String, candidate: IceCandidateDto) {
@@ -492,7 +539,13 @@ class CallRepository(
                     api.ice(
                         token,
                         callId,
-                        CallIceRequest(candidate.candidate, candidate.sdpMid, candidate.sdpMLineIndex),
+                        CallIceRequest(
+                            candidate = candidate.candidate,
+                            sdpMid = candidate.sdpMid,
+                            sdpMLineIndex = candidate.sdpMLineIndex,
+                            restartId = candidate.restartId,
+                            generation = candidate.generation,
+                        ),
                     )
                 }
             }
@@ -525,17 +578,213 @@ class CallRepository(
 
     private fun reset(errorRes: Int?) {
         val endingCallId = session?.callId
+        cancelRecovery()
+        turnRefreshJob?.cancel()
+        turnRefreshJob = null
+        networkJob?.cancel()
+        networkJob = null
+        disconnectedJob?.cancel()
+        disconnectedJob = null
+        networkMonitor?.stop()
         engine?.release()
         engine = null
         session = null
         pendingLocalIce.clear()
         pendingRemoteIce.clear()
+        resetRecoveryState()
         _muted.value = false
         _state.value = CallState.Idle
         _autoAcceptCallId.value = null
         appContext?.let { CallForegroundService.stop(it) }
         endingCallId?.let { id -> appContext?.let { IncomingCallNotifications.cancel(it, id) } }
         if (errorRes != null) _errorRes.value = errorRes
+    }
+
+    private fun bindEngine(eng: CallMediaEngine) {
+        eng.setIceStateListener { state -> scope.launch { onIceStateChanged(state) } }
+        networkMonitor?.start()
+        scheduleTurnRefresh(turnExpiresAtMillis)
+    }
+
+    private fun resetRecoveryState() {
+        activeRestartId = null
+        activeGeneration = 0L
+        lastHandledRestartId = null
+        isRestarting = false
+        _isReconnecting.value = false
+        restartAnswerDeferred = null
+        lastIceState = null
+    }
+
+    private fun onEngineFailed() {
+        scope.launch { startRecoveryIfNeeded() }
+    }
+
+    private fun onIceStateChanged(state: PeerConnection.IceConnectionState) {
+        lastIceState = state
+        when (state) {
+            PeerConnection.IceConnectionState.CONNECTED,
+            PeerConnection.IceConnectionState.COMPLETED -> {
+                _isReconnecting.value = false
+                cancelRecovery()
+            }
+            PeerConnection.IceConnectionState.DISCONNECTED -> {
+                if (!isRestarting) startDisconnectedGrace()
+            }
+            PeerConnection.IceConnectionState.FAILED -> startRecoveryIfNeeded()
+            else -> Unit
+        }
+    }
+
+    private fun startDisconnectedGrace() {
+        disconnectedJob?.cancel()
+        disconnectedJob = scope.launch {
+            delay(5000)
+            if (engine != null && !isRestarting && _state.value is CallState.Active) {
+                startRecoveryIfNeeded()
+            }
+        }
+    }
+
+    private fun startRecoveryIfNeeded() {
+        if (isRestarting) return
+        if (_state.value !is CallState.Active) return
+        isRestarting = true
+        _isReconnecting.value = true
+        recoveryJob?.cancel()
+        recoveryJob = scope.launch { runRecovery() }
+    }
+
+    private suspend fun runRecovery() {
+        val callId = session?.callId ?: run {
+            reset(R.string.error_call_lost)
+            return
+        }
+        val incoming = session?.incoming ?: false
+        val startedAt = System.currentTimeMillis()
+        var attempt = 0
+        while (attempt < 3 && System.currentTimeMillis() - startedAt < 30000) {
+            attempt++
+            val backoff = when (attempt) {
+                1 -> 0L
+                2 -> 2000L
+                else -> 4000L
+            }
+            if (backoff > 0) delay(backoff)
+            if (!tryBeginRestart(callId)) {
+                delay(2000)
+                continue
+            }
+            val currentRestartId = activeRestartId ?: continue
+            val currentGeneration = activeGeneration
+            val deferred = CompletableDeferred<Boolean>()
+            restartAnswerDeferred = deferred
+            engine?.restartIce(
+                restartId = currentRestartId,
+                generation = currentGeneration,
+                onLocalDescription = { sdpOffer ->
+                    scope.launch {
+                        try {
+                            tokens.withToken { token ->
+                                api.iceRestart(
+                                    token,
+                                    callId,
+                                    IceRestartOfferRequest(currentRestartId, currentGeneration, sdpOffer),
+                                )
+                            }
+                        } catch (_: Exception) {
+                            deferred.complete(false)
+                        }
+                    }
+                },
+                onIceCandidate = ::onLocalIce,
+                onConnected = {},
+                onFailed = { deferred.complete(false) },
+            )
+            val answered = withTimeoutOrNull(10000) { deferred.await() } == true
+            if (answered) {
+                delay(5000)
+            }
+        }
+        try {
+            tokens.withToken { token -> api.end(token, callId) }
+        } catch (_: Exception) {
+        }
+        reset(R.string.error_call_lost)
+    }
+
+    private suspend fun tryBeginRestart(callId: String): Boolean {
+        return try {
+            val begin = tokens.withToken { token -> api.beginIceRestart(token, callId) }
+            activeRestartId = begin.restartId
+            activeGeneration = begin.generation
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun cancelRecovery() {
+        recoveryJob?.cancel()
+        recoveryJob = null
+        disconnectedJob?.cancel()
+        disconnectedJob = null
+        isRestarting = false
+        _isReconnecting.value = false
+        restartAnswerDeferred?.complete(false)
+        restartAnswerDeferred = null
+    }
+
+    private fun onNetworkChanged(available: Boolean) {
+        networkJob?.cancel()
+        networkJob = scope.launch {
+            delay(1500)
+            if (!available) return@launch
+            if (lastIceState != PeerConnection.IceConnectionState.CONNECTED &&
+                lastIceState != PeerConnection.IceConnectionState.COMPLETED
+            ) {
+                startRecoveryIfNeeded()
+            }
+        }
+    }
+
+    private fun scheduleTurnRefresh(expiresAtMillis: Long?) {
+        turnRefreshJob?.cancel()
+        if (expiresAtMillis == null) return
+        val now = System.currentTimeMillis()
+        val remaining = expiresAtMillis - now
+        if (remaining <= 0) {
+            turnRefreshJob = scope.launch { refreshTurnCredentials() }
+            return
+        }
+        val delayMs = (remaining * 0.8).toLong().coerceAtLeast(5000)
+        turnRefreshJob = scope.launch {
+            delay(delayMs)
+            refreshTurnCredentials()
+        }
+    }
+
+    private suspend fun refreshTurnCredentials() {
+        try {
+            val config = tokens.withToken { token -> api.config(token) }
+            engine?.applyIceServers(config.iceServers)
+            turnExpiresAtMillis = parseEpochMillis(config.turnCredentialExpiresAt)
+            scheduleTurnRefresh(turnExpiresAtMillis)
+        } catch (_: Exception) {
+            turnRefreshJob = scope.launch {
+                delay(30000)
+                refreshTurnCredentials()
+            }
+        }
+    }
+
+    private fun parseEpochMillis(iso: String?): Long? {
+        if (iso.isNullOrBlank()) return null
+        return try {
+            java.time.Instant.parse(iso).toEpochMilli()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun errorResFor(error: Exception): Int = when {
@@ -579,9 +828,49 @@ class CallRepository(
             }
             is ChatSocketEvent.CallIce -> {
                 if (session?.callId != event.callId) return
-                val candidate = IceCandidateDto(event.candidate, event.sdpMid, event.sdpMLineIndex)
+                if (event.generation != null && event.generation != activeGeneration) return
+                val candidate = IceCandidateDto(
+                    candidate = event.candidate,
+                    sdpMid = event.sdpMid,
+                    sdpMLineIndex = event.sdpMLineIndex,
+                    restartId = event.restartId,
+                    generation = event.generation,
+                )
                 val eng = engine
                 if (eng == null) pendingRemoteIce += candidate else eng.addIceCandidate(candidate)
+            }
+            is ChatSocketEvent.CallIceRestart -> {
+                if (session?.callId != event.callId) return
+                if (event.generation <= activeGeneration && lastHandledRestartId == event.restartId) return
+                activeRestartId = event.restartId
+                activeGeneration = event.generation
+                lastHandledRestartId = event.restartId
+                _isReconnecting.value = true
+                engine?.acceptOffer(
+                    sdpOffer = event.sdpOffer,
+                    onLocalDescription = { sdpAnswer ->
+                        scope.launch {
+                            runCatching {
+                                tokens.withToken { token ->
+                                    api.iceRestartAnswer(
+                                        token,
+                                        event.callId,
+                                        IceRestartAnswerRequest(event.restartId, event.generation, sdpAnswer),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onIceCandidate = ::onLocalIce,
+                    onConnected = {},
+                    onFailed = ::onEngineFailed,
+                )
+            }
+            is ChatSocketEvent.CallIceRestartAnswered -> {
+                if (session?.callId != event.callId) return
+                if (event.restartId != activeRestartId || event.generation != activeGeneration) return
+                engine?.setRemoteDescription(event.sdpAnswer)
+                restartAnswerDeferred?.complete(true)
             }
             else -> Unit
         }

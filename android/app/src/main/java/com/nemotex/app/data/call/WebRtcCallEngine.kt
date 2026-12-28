@@ -51,7 +51,10 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
     private var remoteRendererReady = false
     private var onIceCandidate: ((IceCandidateDto) -> Unit)? = null
     private var onFailed: (() -> Unit)? = null
+    private var onIceStateChanged: ((PeerConnection.IceConnectionState) -> Unit)? = null
     private var remoteDescriptionSet = false
+    private var currentRestartId: String? = null
+    private var currentGeneration: Long? = null
     private val pendingRemoteCandidates = mutableListOf<IceCandidateDto>()
 
     override fun prepare(iceServers: List<IceServerDto>, video: Boolean) {
@@ -229,6 +232,63 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         audioTrack?.setEnabled(!muted)
     }
 
+    override fun setIceStateListener(listener: ((PeerConnection.IceConnectionState) -> Unit)?) {
+        onIceStateChanged = listener
+    }
+
+    override fun restartIce(
+        restartId: String,
+        generation: Long,
+        onLocalDescription: (String) -> Unit,
+        onIceCandidate: (IceCandidateDto) -> Unit,
+        onConnected: () -> Unit,
+        onFailed: () -> Unit,
+    ) {
+        setCallbacks(onIceCandidate, onFailed)
+        currentRestartId = restartId
+        currentGeneration = generation
+        val pc = peerConnection ?: throw IllegalStateException("Call is not prepared")
+        pc.restartIce()
+        pc.createOffer(
+            object : SimpleSdpObserver() {
+                override fun onCreateSuccess(description: SessionDescription?) {
+                    if (description == null) return
+                    pc.setLocalDescription(
+                        object : SimpleSdpObserver() {
+                            override fun onSetSuccess() {
+                                onLocalDescription(description.description)
+                            }
+
+                            override fun onSetFailure(error: String?) {
+                                onFailed()
+                            }
+                        },
+                        description,
+                    )
+                }
+
+                override fun onCreateFailure(error: String?) {
+                    onFailed()
+                }
+            },
+            MediaConstraints(),
+        )
+    }
+
+    override fun applyIceServers(iceServers: List<IceServerDto>): Boolean {
+        val pc = peerConnection ?: return false
+        val rtcServers = iceServers.map { server ->
+            val builder = PeerConnection.IceServer.builder(server.urls)
+            server.username?.let { builder.setUsername(it) }
+            server.credential?.let { builder.setPassword(it) }
+            builder.createIceServer()
+        }
+        val config = PeerConnection.RTCConfiguration(rtcServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        }
+        return pc.setConfiguration(config)
+    }
+
     /** Connects or disconnects the video views. The screen owns the views. */
     fun attachRenderers(local: SurfaceViewRenderer?, remote: SurfaceViewRenderer?) {
         if (localRenderer !== local) {
@@ -344,6 +404,7 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
     private val peerObserver = object : PeerConnection.Observer {
         override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+            if (state != null) onIceStateChanged?.invoke(state)
             if (state == PeerConnection.IceConnectionState.FAILED) onFailed?.invoke()
         }
 
@@ -351,7 +412,15 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
         override fun onIceCandidate(candidate: IceCandidate?) {
             candidate?.let {
-                onIceCandidate?.invoke(IceCandidateDto(it.sdp, it.sdpMid, it.sdpMLineIndex))
+                onIceCandidate?.invoke(
+                    IceCandidateDto(
+                        candidate = it.sdp,
+                        sdpMid = it.sdpMid,
+                        sdpMLineIndex = it.sdpMLineIndex,
+                        restartId = currentRestartId,
+                        generation = currentGeneration,
+                    ),
+                )
             }
         }
 
