@@ -101,6 +101,23 @@ private class FakeCallApi : CallApi {
     override suspend fun end(accessToken: String, callId: String) {
         ended += callId
     }
+
+    val iceRestarts = mutableListOf<Triple<String, Long, String>>()
+    val iceRestartAnswers = mutableListOf<Triple<String, Long, String>>()
+    var beginIceRestartResult: com.nemotex.app.data.remote.IceRestartBeginDto? =
+        com.nemotex.app.data.remote.IceRestartBeginDto(restartId = "rid-1", generation = 1L)
+
+    override suspend fun beginIceRestart(accessToken: String, callId: String): com.nemotex.app.data.remote.IceRestartBeginDto {
+        return beginIceRestartResult ?: com.nemotex.app.data.remote.IceRestartBeginDto(restartId = "rid-1", generation = 1L)
+    }
+
+    override suspend fun iceRestart(accessToken: String, callId: String, request: com.nemotex.app.data.remote.IceRestartOfferRequest) {
+        iceRestarts += Triple(request.restartId, request.generation, request.sdpOffer)
+    }
+
+    override suspend fun iceRestartAnswer(accessToken: String, callId: String, request: com.nemotex.app.data.remote.IceRestartAnswerRequest) {
+        iceRestartAnswers += Triple(request.restartId, request.generation, request.sdpAnswer)
+    }
 }
 
 private class FakeCallSocket : ChatSocket {
@@ -151,6 +168,8 @@ private class FakeCallMediaEngine : CallMediaEngine {
     var localDescription: ((String) -> Unit)? = null
     var iceCallback: ((IceCandidateDto) -> Unit)? = null
     var failed: (() -> Unit)? = null
+    var iceStateCallback: ((org.webrtc.PeerConnection.IceConnectionState) -> Unit)? = null
+    var restartedWith: Pair<String, Long>? = null
 
     override fun prepare(iceServers: List<IceServerDto>, video: Boolean) {
         this.iceServers = iceServers
@@ -179,6 +198,29 @@ private class FakeCallMediaEngine : CallMediaEngine {
         localDescription = onLocalDescription
         iceCallback = onIceCandidate
         failed = onFailed
+    }
+
+    override fun setIceStateListener(listener: ((org.webrtc.PeerConnection.IceConnectionState) -> Unit)?) {
+        iceStateCallback = listener
+    }
+
+    override fun setRestartIdentity(restartId: String?, generation: Long?) {
+        // no-op for fake
+    }
+
+    override fun restartIce(
+        restartId: String,
+        generation: Long,
+        onLocalDescription: (String) -> Unit,
+        onIceCandidate: (IceCandidateDto) -> Unit,
+        onConnected: () -> Unit,
+        onFailed: () -> Unit,
+    ) {
+        restartedWith = restartId to generation
+        localDescription = onLocalDescription
+        iceCallback = onIceCandidate
+        failed = onFailed
+        onLocalDescription("restart-offer")
     }
 
     override fun setRemoteDescription(sdpAnswer: String, onSuccess: () -> Unit, onFailure: () -> Unit) {
@@ -646,5 +688,66 @@ class CallRepositoryTest {
         socket.emit(ChatSocketEvent.CallIceRestart("call-1", "rid-1", 1L, "offer-sdp"))
         socket.emit(ChatSocketEvent.CallIce("call-1", "cand-stale", "0", 0, restartId = "rid-old", generation = 1L))
         assertTrue(engine.remoteCandidates.isEmpty())
+    }
+
+    @Test
+    fun connectionEventImmediatelyAfterRestartNegotiationCompletesRecovery() = runTest {
+        val repository = repository()
+        repository.startCall("conv-1", "AUDIO", "Bob")
+        engine.localDescription!!("offer-sdp")
+        socket.emit(ChatSocketEvent.CallAnswered("call-1", "answer-sdp"))
+        assertTrue(repository.state.value is CallState.Active)
+
+        // Trigger recovery.
+        engine.failed!!()
+        assertTrue(repository.isReconnecting.value)
+
+        // Responder side: install connected deferred before processing offer by emitting restart.
+        socket.emit(ChatSocketEvent.CallIceRestart("call-1", "rid-1", 1L, "offer-sdp"))
+        // Immediate CONNECTED after negotiation should be captured.
+        engine.iceStateCallback?.invoke(org.webrtc.PeerConnection.IceConnectionState.CONNECTED)
+        assertFalse(repository.isReconnecting.value)
+    }
+
+    @Test
+    fun initiatorRecoveryCompletesAfterIceConnects() = runTest {
+        val repository = repository()
+        repository.startCall("conv-1", "AUDIO", "Bob")
+        engine.localDescription!!("offer-sdp")
+        socket.emit(ChatSocketEvent.CallAnswered("call-1", "answer-sdp"))
+        assertTrue(repository.state.value is CallState.Active)
+
+        engine.failed!!()
+        assertTrue(repository.isReconnecting.value)
+
+        // Force owner path by allowing beginIceRestart.
+        api.beginIceRestartResult = com.nemotex.app.data.remote.IceRestartBeginDto(restartId = "rid-1", generation = 1L)
+
+        // Simulate answer arriving.
+        socket.emit(ChatSocketEvent.CallIceRestartAnswered("call-1", "rid-1", 1L, "answer-sdp"))
+        // Without ICE connect, still reconnecting.
+        assertTrue(repository.isReconnecting.value)
+
+        engine.iceStateCallback?.invoke(org.webrtc.PeerConnection.IceConnectionState.CONNECTED)
+        assertFalse(repository.isReconnecting.value)
+    }
+
+    @Test
+    fun responderRecoveryCompletesAfterIceConnects() = runTest {
+        val repository = repository()
+        // Incoming call path.
+        socket.emit(ChatSocketEvent.CallIncoming("call-1", "conv-1", "AUDIO", PEER, "offer-from-bob"))
+        repository.accept()
+        engine.localDescription!!("answer-sdp")
+        assertTrue(repository.state.value is CallState.Active)
+
+        engine.failed!!()
+        assertTrue(repository.isReconnecting.value)
+
+        // Caller offers restart.
+        socket.emit(ChatSocketEvent.CallIceRestart("call-1", "rid-2", 2L, "offer-sdp"))
+        // Immediate connect.
+        engine.iceStateCallback?.invoke(org.webrtc.PeerConnection.IceConnectionState.CONNECTED)
+        assertFalse(repository.isReconnecting.value)
     }
 }

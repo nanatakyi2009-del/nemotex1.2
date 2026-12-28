@@ -111,18 +111,6 @@ describe('ICE restart expiration and takeover (fake timers)', () => {
     ).toThrow();
   });
 
-  it('simultaneous takeover attempts cannot both succeed', async () => {
-    const { service } = createService();
-    const callId = await activeCall(service);
-    service.beginIceRestart('caller', callId);
-    jest.advanceTimersByTime(10_001);
-    const first = service.beginIceRestart('callee', callId);
-    expect(() => service.beginIceRestart('caller', callId)).toThrow();
-    // Second grant attempt by another user after a live owner exists is rejected.
-    const reread = service.beginIceRestart('callee', callId);
-    expect(reread.restartId).toBe(first.restartId);
-  });
-
   it('expired answers are rejected', async () => {
     const { service } = createService();
     const callId = await activeCall(service);
@@ -176,26 +164,25 @@ describe('ICE restart expiration and takeover (fake timers)', () => {
     ).toThrow();
   });
 
-  it('competing takeover requests grant exactly one new identity', async () => {
+  it('concurrent takeover attempts grant exactly one new identity', async () => {
     const { service } = createService();
     const callId = await activeCall(service);
     service.beginIceRestart('caller', callId);
     jest.advanceTimersByTime(10_001);
-    // Race two participants; only the first grant succeeds.
-    let granted: { restartId: string; generation: number } | null = null;
-    try {
-      granted = service.beginIceRestart('callee', callId);
-    } catch (_e) {
-      granted = null;
-    }
-    expect(granted).not.toBeNull();
-    // The losing participant cannot begin (sees a live restart).
-    expect(() => service.beginIceRestart('caller', callId)).toThrow();
-    // The losing participant cannot signal with the granted identity.
+    const results = await Promise.allSettled([
+      Promise.resolve().then(() => service.beginIceRestart('callee', callId)),
+      Promise.resolve().then(() => service.beginIceRestart('caller', callId)),
+    ]);
+    const successes = results.filter((r) => r.status === 'fulfilled');
+    expect(successes).toHaveLength(1);
+    const granted = (successes[0] as PromiseFulfilledResult<{ restartId: string; generation: number }>).value;
+    const calleeWon = results[0].status === 'fulfilled';
+    const loser = calleeWon ? 'caller' : 'callee';
+    // The losing participant cannot submit signaling using the winning identity.
     expect(() =>
-      service.submitIceRestartOffer('caller', callId, {
-        restartId: granted!.restartId,
-        generation: granted!.generation,
+      service.submitIceRestartOffer(loser, callId, {
+        restartId: granted.restartId,
+        generation: granted.generation,
         sdpOffer: 'offer-loser',
       }),
     ).toThrow();

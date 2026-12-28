@@ -752,6 +752,10 @@ class CallRepository(
                     restartAnswerDeferred = deferred
                     currentNegotiationCompleted = false
                     recoveryIceConnectedDeferred = CompletableDeferred()
+                    if (lastIceState == PeerConnection.IceConnectionState.CONNECTED ||
+                        lastIceState == PeerConnection.IceConnectionState.COMPLETED) {
+                        recoveryIceConnectedDeferred?.complete(true)
+                    }
                     engine?.setRestartIdentity(currentRestartId, currentGeneration)
                     engine?.restartIce(
                         restartId = currentRestartId,
@@ -794,6 +798,10 @@ class CallRepository(
                     // Responder already processes the offer via the socket.
                     // Wait for ICE to recover or time out.
                     recoveryIceConnectedDeferred = CompletableDeferred()
+                    if (lastIceState == PeerConnection.IceConnectionState.CONNECTED ||
+                        lastIceState == PeerConnection.IceConnectionState.COMPLETED) {
+                        recoveryIceConnectedDeferred?.complete(true)
+                    }
                     val connected = withTimeoutOrNull(15000) {
                         recoveryIceConnectedDeferred?.await()
                     } == true
@@ -1061,6 +1069,13 @@ class CallRepository(
                 _isReconnecting.value = true
                 restartOfferProcessed = false
                 engine?.setRestartIdentity(event.restartId, event.generation)
+                if (recoveryIceConnectedDeferred == null) {
+                    recoveryIceConnectedDeferred = CompletableDeferred()
+                }
+                if (lastIceState == PeerConnection.IceConnectionState.CONNECTED ||
+                    lastIceState == PeerConnection.IceConnectionState.COMPLETED) {
+                    recoveryIceConnectedDeferred?.complete(true)
+                }
                 if (!restartOfferProcessed) {
                     restartOfferProcessed = true
                     engine?.acceptOffer(
@@ -1091,6 +1106,13 @@ class CallRepository(
                 if (restartAnswerApplied) return
                 restartAnswerApplied = true
                 val deferred = restartAnswerDeferred
+                if (recoveryIceConnectedDeferred == null) {
+                    recoveryIceConnectedDeferred = CompletableDeferred()
+                }
+                if (lastIceState == PeerConnection.IceConnectionState.CONNECTED ||
+                    lastIceState == PeerConnection.IceConnectionState.COMPLETED) {
+                    recoveryIceConnectedDeferred?.complete(true)
+                }
                 engine?.setRemoteDescription(
                     event.sdpAnswer,
                     onSuccess = { deferred?.complete(true) },

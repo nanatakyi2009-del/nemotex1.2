@@ -26,13 +26,6 @@ import org.webrtc.VideoTrack
 import org.webrtc.audio.AudioDeviceModule
 import org.webrtc.audio.JavaAudioDeviceModule
 
-/**
- * WebRTC media engine backed by the Stream WebRTC Android library
- * (`io.getstream:stream-webrtc-android`, package `org.webrtc`). Audio uses the
- * phone audio device; video uses the front camera. ICE servers come from the
- * server (`CALL_ICE_SERVERS`), so a self-hosted STUN/TURN server can relay
- * media on mobile networks.
- */
 class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
     private var eglBase: EglBase? = null
     private var audioDeviceModule: AudioDeviceModule? = null
@@ -52,15 +45,13 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
     private var onIceCandidate: ((IceCandidateDto) -> Unit)? = null
     private var onFailed: (() -> Unit)? = null
     private var onIceStateChanged: ((PeerConnection.IceConnectionState) -> Unit)? = null
-    private var remoteDescriptionSet = false
     private var currentRestartId: String? = null
     private var currentGeneration: Long? = null
-    private val pendingRemoteCandidates = mutableListOf<IceCandidateDto>()
+    private val tracker = IceNegotiationTracker()
 
     override fun prepare(iceServers: List<IceServerDto>, video: Boolean) {
         initFactoryIfNeeded()
-        remoteDescriptionSet = false
-        pendingRemoteCandidates.clear()
+        tracker.reset()
         localRendererReady = false
         remoteRendererReady = false
         currentRestartId = null
@@ -128,6 +119,9 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         onFailed: () -> Unit,
     ) {
         setCallbacks(onIceCandidate, onFailed)
+        val identityRestartId = currentRestartId
+        val identityGeneration = currentGeneration
+        tracker.beginRemoteNegotiation(identityRestartId, identityGeneration)
         val pc = peerConnection ?: throw IllegalStateException("Call is not prepared")
         pc.createOffer(
             object : SimpleSdpObserver() {
@@ -136,6 +130,7 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
                     pc.setLocalDescription(
                         object : SimpleSdpObserver() {
                             override fun onSetSuccess() {
+                                tracker.onLocalDescription(description.description, identityRestartId, identityGeneration)
                                 onLocalDescription(description.description)
                             }
 
@@ -163,13 +158,16 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         onFailed: () -> Unit,
     ) {
         setCallbacks(onIceCandidate, onFailed)
+        val identityRestartId = currentRestartId
+        val identityGeneration = currentGeneration
+        tracker.beginRemoteNegotiation(identityRestartId, identityGeneration)
         val pc = peerConnection ?: throw IllegalStateException("Call is not prepared")
         pc.setRemoteDescription(
             object : SimpleSdpObserver() {
                 override fun onSetSuccess() {
-                    remoteDescriptionSet = true
+                    val queued = tracker.onRemoteDescriptionInstalled(identityRestartId, identityGeneration)
                     attachRemoteVideo(pc)
-                    flushRemoteCandidates()
+                    queued.forEach { addCandidateNow(it) }
                     pc.createAnswer(
                         object : SimpleSdpObserver() {
                             override fun onCreateSuccess(description: SessionDescription?) {
@@ -177,6 +175,7 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
                                 pc.setLocalDescription(
                                     object : SimpleSdpObserver() {
                                         override fun onSetSuccess() {
+                                            tracker.onLocalDescription(description.description, identityRestartId, identityGeneration)
                                             onLocalDescription(description.description)
                                         }
 
@@ -197,6 +196,7 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
                 }
 
                 override fun onSetFailure(error: String?) {
+                    tracker.onRemoteDescriptionFailed(identityRestartId, identityGeneration)
                     onFailed()
                 }
             },
@@ -213,16 +213,20 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
             onFailure()
             return
         }
+        val identityRestartId = currentRestartId
+        val identityGeneration = currentGeneration
+        tracker.beginRemoteNegotiation(identityRestartId, identityGeneration)
         pc.setRemoteDescription(
             object : SimpleSdpObserver() {
                 override fun onSetSuccess() {
-                    remoteDescriptionSet = true
+                    val queued = tracker.onRemoteDescriptionInstalled(identityRestartId, identityGeneration)
                     attachRemoteVideo(pc)
-                    flushRemoteCandidates()
+                    queued.forEach { addCandidateNow(it) }
                     onSuccess()
                 }
 
                 override fun onSetFailure(error: String?) {
+                    tracker.onRemoteDescriptionFailed(identityRestartId, identityGeneration)
                     onFailed?.invoke()
                     onFailure()
                 }
@@ -232,11 +236,12 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
     }
 
     override fun addIceCandidate(candidate: IceCandidateDto) {
-        if (!remoteDescriptionSet) {
-            pendingRemoteCandidates += candidate
-            return
+        when (tracker.addRemoteCandidate(candidate)) {
+            IceNegotiationTracker.RemoteCandidateResult.APPLY_NOW -> addCandidateNow(candidate)
+            IceNegotiationTracker.RemoteCandidateResult.QUEUED -> Unit
+            IceNegotiationTracker.RemoteCandidateResult.DUPLICATE -> Unit
+            IceNegotiationTracker.RemoteCandidateResult.IGNORED -> Unit
         }
-        addCandidateNow(candidate)
     }
 
     override fun setMuted(muted: Boolean) {
@@ -263,7 +268,7 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         setCallbacks(onIceCandidate, onFailed)
         currentRestartId = restartId
         currentGeneration = generation
-        pendingRemoteCandidates.clear()
+        tracker.beginRemoteNegotiation(restartId, generation)
         val pc = peerConnection ?: throw IllegalStateException("Call is not prepared")
         pc.restartIce()
         pc.createOffer(
@@ -273,6 +278,7 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
                     pc.setLocalDescription(
                         object : SimpleSdpObserver() {
                             override fun onSetSuccess() {
+                                tracker.onLocalDescription(description.description, restartId, generation)
                                 onLocalDescription(description.description)
                             }
 
@@ -306,7 +312,6 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         return pc.setConfiguration(config)
     }
 
-    /** Connects or disconnects the video views. The screen owns the views. */
     fun attachRenderers(local: SurfaceViewRenderer?, remote: SurfaceViewRenderer?) {
         if (localRenderer !== local) {
             localRenderer?.let { old -> runCatching { videoTrack?.removeSink(old) } }
@@ -356,11 +361,11 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         onFailed = null
         currentRestartId = null
         currentGeneration = null
+        tracker.reset()
         localRenderer = null
         remoteRenderer = null
         localRendererReady = false
         remoteRendererReady = false
-        pendingRemoteCandidates.clear()
     }
 
     private fun setCallbacks(
@@ -375,12 +380,6 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         peerConnection?.addIceCandidate(
             IceCandidate(candidate.sdpMid ?: "", candidate.sdpMLineIndex ?: 0, candidate.candidate),
         )
-    }
-
-    private fun flushRemoteCandidates() {
-        val items = pendingRemoteCandidates.toList()
-        pendingRemoteCandidates.clear()
-        items.forEach { addCandidateNow(it) }
     }
 
     private fun attachRemoteVideo(pc: PeerConnection) {
@@ -431,15 +430,12 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
         override fun onIceCandidate(candidate: IceCandidate?) {
             candidate?.let {
-                onIceCandidate?.invoke(
-                    IceCandidateDto(
-                        candidate = it.sdp,
-                        sdpMid = it.sdpMid,
-                        sdpMLineIndex = it.sdpMLineIndex,
-                        restartId = currentRestartId,
-                        generation = currentGeneration,
-                    ),
+                val dto = IceCandidateDto(
+                    candidate = it.sdp,
+                    sdpMid = it.sdpMid,
+                    sdpMLineIndex = it.sdpMLineIndex,
                 )
+                onIceCandidate?.invoke(tracker.tagLocalCandidate(dto))
             }
         }
 
@@ -458,7 +454,6 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
     }
 
     private companion object {
-        // PeerConnectionFactory.initialize must run once per process.
         var initialized = false
     }
 
