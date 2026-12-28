@@ -180,14 +180,19 @@ function parseLegacyStunServers(raw: string): IceServer[] {
       );
     }
     const rawUrls = record.urls;
-    const candidates = (Array.isArray(rawUrls) ? rawUrls : [rawUrls]).filter(
-      (url): url is string => typeof url === 'string' && url.trim().length > 0,
-    );
-    if (candidates.length === 0) {
+    const rawList = Array.isArray(rawUrls)
+      ? rawUrls
+      : typeof rawUrls === 'string'
+        ? [rawUrls]
+        : [];
+    if (rawList.length === 0) {
       throw new Error(`CALL_ICE_SERVERS[${index}].urls is required`);
     }
     const urls: string[] = [];
-    for (const candidate of candidates) {
+    for (const candidate of rawList) {
+      if (typeof candidate !== 'string' || candidate.trim().length === 0) {
+        throw new Error(`CALL_ICE_SERVERS[${index}].urls is required`);
+      }
       const url = candidate.trim();
       if (!isValidUrl(url, STUN_SCHEMES)) {
         throw new Error(

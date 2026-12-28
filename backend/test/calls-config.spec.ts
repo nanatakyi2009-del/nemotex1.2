@@ -202,6 +202,46 @@ describe('Call transport config', () => {
     }
   });
 
+  it('rejects malformed entries in CALL_ICE_SERVERS urls arrays', () => {
+    const malformed = [
+      ['stun:valid.example.org', 123],
+      ['stun:valid.example.org', null],
+      ['stun:valid.example.org', ''],
+      ['stun:valid.example.org', {}],
+      ['stun:valid.example.org', ['nested']],
+    ];
+    for (const urls of malformed) {
+      expect(() =>
+        createCallConfigFromEnv({
+          CALL_ICE_SERVERS: JSON.stringify([{ urls }]),
+        }),
+      ).toThrow('urls is required');
+    }
+    // A non-array, non-string urls value is also rejected.
+    expect(() =>
+      createCallConfigFromEnv({
+        CALL_ICE_SERVERS: JSON.stringify([{ urls: 123 }]),
+      }),
+    ).toThrow('urls is required');
+  });
+
+  it('preserves valid single-string and string-array urls', () => {
+    const single = createCallConfigFromEnv({
+      CALL_ICE_SERVERS: JSON.stringify([{ urls: 'stun:valid.example.org:3478' }]),
+    });
+    expect(single.stunIceServers).toEqual([
+      { urls: ['stun:valid.example.org:3478'] },
+    ]);
+    const array = createCallConfigFromEnv({
+      CALL_ICE_SERVERS: JSON.stringify([
+        { urls: ['stun:a.example.org:3478', 'stun:b.example.org:3478'] },
+      ]),
+    });
+    expect(array.stunIceServers).toEqual([
+      { urls: ['stun:a.example.org:3478', 'stun:b.example.org:3478'] },
+    ]);
+  });
+
   it('requires a long server-only shared secret when TURN is configured', () => {
     expect(() =>
       createCallConfigFromEnv({ TURN_URLS: 'turn:turn.example.org:3478' }),
