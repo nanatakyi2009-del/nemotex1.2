@@ -63,6 +63,8 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         pendingRemoteCandidates.clear()
         localRendererReady = false
         remoteRendererReady = false
+        currentRestartId = null
+        currentGeneration = null
 
         val egl = EglBase.create()
         eglBase = egl
@@ -236,6 +238,11 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         onIceStateChanged = listener
     }
 
+    override fun setRestartIdentity(restartId: String?, generation: Long?) {
+        currentRestartId = restartId
+        currentGeneration = generation
+    }
+
     override fun restartIce(
         restartId: String,
         generation: Long,
@@ -337,6 +344,8 @@ class WebRtcCallEngine(private val context: Context) : CallMediaEngine {
         audioDeviceModule = null
         onIceCandidate = null
         onFailed = null
+        currentRestartId = null
+        currentGeneration = null
         localRenderer = null
         remoteRenderer = null
         localRendererReady = false

@@ -13,6 +13,7 @@ import com.nemotex.app.data.remote.IceRestartOfferRequest
 import com.nemotex.app.data.remote.IceCandidateDto
 import com.nemotex.app.data.remote.IceServerDto
 import com.nemotex.app.data.remote.StartCallRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -55,6 +56,7 @@ interface CallMediaEngine {
     fun addIceCandidate(candidate: IceCandidateDto)
     fun setMuted(muted: Boolean)
     fun setIceStateListener(listener: ((org.webrtc.PeerConnection.IceConnectionState) -> Unit)?) {}
+    fun setRestartIdentity(restartId: String?, generation: Long?) {}
     fun restartIce(
         restartId: String,
         generation: Long,
@@ -112,11 +114,17 @@ class CallRepository(
     private var activeRestartId: String? = null
     private var activeGeneration: Long = 0L
     private var lastHandledRestartId: String? = null
+    private var lastHandledGeneration: Long = 0L
+    private var restartOfferProcessed: Boolean = false
+    private var restartAnswerApplied: Boolean = false
+    private var weOwnCurrentRestart: Boolean = false
+    private val handledRemoteCandidates = mutableSetOf<String>()
     private var lastIceState: PeerConnection.IceConnectionState? = null
     private val restartMutex = Mutex()
     private var isRestarting = false
     private var turnExpiresAtMillis: Long? = null
     private var turnRefreshJob: Job? = null
+    private var turnRefreshAttempts: Int = 0
     private var networkMonitor: NetworkMonitor? = null
     private var networkJob: Job? = null
     private var disconnectedJob: Job? = null
@@ -142,6 +150,12 @@ class CallRepository(
     fun clearError() {
         _errorRes.value = null
     }
+
+    fun isRestartOfferProcessed(restartId: String, generation: Long): Boolean =
+        restartOfferProcessed && activeRestartId == restartId && activeGeneration == generation
+
+    fun isRestartAnswerProcessed(restartId: String, generation: Long): Boolean =
+        restartAnswerApplied && activeRestartId == restartId && activeGeneration == generation
 
     /**
      * Starts an outgoing call. Throws when the server cannot be reached or
@@ -521,10 +535,15 @@ class CallRepository(
 
     private fun onLocalIce(candidate: IceCandidateDto) {
         val callId = session?.callId
-        val tagged = candidate.copy(
-            restartId = candidate.restartId ?: if (isRestarting) activeRestartId else null,
-            generation = candidate.generation ?: if (isRestarting) activeGeneration else null,
-        )
+        // The engine tags candidates with the negotiation that produced them.
+        // Only when recovery is active and the engine left them untagged do we
+        // attach the current restart identity. Initial-call candidates keep
+        // null metadata and never inherit a stale restart.
+        val tagged = if (candidate.restartId == null && candidate.generation == null && isRestarting) {
+            candidate.copy(restartId = activeRestartId, generation = activeGeneration)
+        } else {
+            candidate
+        }
         if (callId == null) {
             pendingLocalIce += tagged
             return
@@ -610,6 +629,11 @@ class CallRepository(
         activeRestartId = null
         activeGeneration = 0L
         lastHandledRestartId = null
+        lastHandledGeneration = 0L
+        restartOfferProcessed = false
+        restartAnswerApplied = false
+        weOwnCurrentRestart = false
+        handledRemoteCandidates.clear()
         isRestarting = false
         _isReconnecting.value = false
         restartAnswerDeferred = null
@@ -649,10 +673,15 @@ class CallRepository(
     private fun startRecoveryIfNeeded() {
         if (isRestarting) return
         if (_state.value !is CallState.Active) return
-        isRestarting = true
-        _isReconnecting.value = true
-        recoveryJob?.cancel()
-        recoveryJob = scope.launch { runRecovery() }
+        scope.launch {
+            restartMutex.withLock {
+                if (isRestarting) return@withLock
+                isRestarting = true
+            }
+            _isReconnecting.value = true
+            recoveryJob?.cancel()
+            recoveryJob = scope.launch { runRecovery() }
+        }
     }
 
     private suspend fun runRecovery() {
@@ -661,50 +690,77 @@ class CallRepository(
             return
         }
         val incoming = session?.incoming ?: false
+        weOwnCurrentRestart = false
         val startedAt = System.currentTimeMillis()
         var attempt = 0
-        while (attempt < 3 && System.currentTimeMillis() - startedAt < 30000) {
-            attempt++
-            val backoff = when (attempt) {
-                1 -> 0L
-                2 -> 2000L
-                else -> 4000L
-            }
-            if (backoff > 0) delay(backoff)
-            if (!tryBeginRestart(callId)) {
-                delay(2000)
-                continue
-            }
-            val currentRestartId = activeRestartId ?: continue
-            val currentGeneration = activeGeneration
-            val deferred = CompletableDeferred<Boolean>()
-            restartAnswerDeferred = deferred
-            engine?.restartIce(
-                restartId = currentRestartId,
-                generation = currentGeneration,
-                onLocalDescription = { sdpOffer ->
-                    scope.launch {
-                        try {
-                            tokens.withToken { token ->
-                                api.iceRestart(
-                                    token,
-                                    callId,
-                                    IceRestartOfferRequest(currentRestartId, currentGeneration, sdpOffer),
-                                )
-                            }
-                        } catch (_: Exception) {
-                            deferred.complete(false)
+        try {
+            while (attempt < 3 && System.currentTimeMillis() - startedAt < 30000) {
+                attempt++
+                val backoff = when (attempt) {
+                    1 -> 0L
+                    2 -> 2000L
+                    else -> 4000L
+                }
+                if (backoff > 0) delay(backoff)
+                if (incoming && activeRestartId == null) {
+                    // Prefer the original caller: wait for its restart offer.
+                    withTimeoutOrNull(5000) {
+                        while (activeRestartId == null && _state.value is CallState.Active) {
+                            delay(100)
                         }
                     }
-                },
-                onIceCandidate = ::onLocalIce,
-                onConnected = {},
-                onFailed = { deferred.complete(false) },
-            )
-            val answered = withTimeoutOrNull(10000) { deferred.await() } == true
-            if (answered) {
-                delay(5000)
+                }
+                if (activeRestartId == null) {
+                    // Authorized takeover if the preferred initiator did not act.
+                    if (!tryBeginRestart(callId)) {
+                        delay(2000)
+                        continue
+                    }
+                }
+                val currentRestartId = activeRestartId ?: continue
+                val currentGeneration = activeGeneration
+                val owner = weOwnCurrentRestart
+                if (owner) {
+                    val deferred = CompletableDeferred<Boolean>()
+                    restartAnswerDeferred = deferred
+                    engine?.setRestartIdentity(currentRestartId, currentGeneration)
+                    engine?.restartIce(
+                        restartId = currentRestartId,
+                        generation = currentGeneration,
+                        onLocalDescription = { sdpOffer ->
+                            scope.launch {
+                                try {
+                                    tokens.withToken { token ->
+                                        api.iceRestart(
+                                            token,
+                                            callId,
+                                            IceRestartOfferRequest(currentRestartId, currentGeneration, sdpOffer),
+                                        )
+                                    }
+                                } catch (e: Throwable) {
+                                    if (e is CancellationException) throw e
+                                    deferred.complete(false)
+                                }
+                            }
+                        },
+                        onIceCandidate = ::onLocalIce,
+                        onConnected = {},
+                        onFailed = { deferred.complete(false) },
+                    )
+                    val answered = withTimeoutOrNull(10000) { deferred.await() } == true
+                    if (answered) {
+                        delay(5000)
+                    }
+                } else {
+                    // Responder already processes the offer via the socket.
+                    // Wait for ICE to recover or time out.
+                    delay(5000)
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Swallow non-cancellation errors; recovery still fails below.
         }
         try {
             tokens.withToken { token -> api.end(token, callId) }
@@ -715,10 +771,15 @@ class CallRepository(
 
     private suspend fun tryBeginRestart(callId: String): Boolean {
         return try {
-            val begin = tokens.withToken { token -> api.beginIceRestart(token, callId) }
+            val begin = restartMutex.withLock {
+                tokens.withToken { token -> api.beginIceRestart(token, callId) }
+            }
             activeRestartId = begin.restartId
             activeGeneration = begin.generation
+            weOwnCurrentRestart = true
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             false
         }
@@ -767,14 +828,80 @@ class CallRepository(
     private suspend fun refreshTurnCredentials() {
         try {
             val config = tokens.withToken { token -> api.config(token) }
-            engine?.applyIceServers(config.iceServers)
+            val applied = engine?.applyIceServers(config.iceServers) == true
+            if (!applied) throw IllegalStateException("applyIceServers returned false")
             turnExpiresAtMillis = parseEpochMillis(config.turnCredentialExpiresAt)
+            turnRefreshAttempts = 0
             scheduleTurnRefresh(turnExpiresAtMillis)
-        } catch (_: Exception) {
-            turnRefreshJob = scope.launch {
-                delay(30000)
-                refreshTurnCredentials()
+            // Rotate credentials in use by performing a coordinated ICE restart,
+            // unless a recovery negotiation is already running.
+            if (!isRestarting && _state.value is CallState.Active) {
+                scope.launch {
+                    runTurnRefreshRestart()
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            turnRefreshAttempts++
+            if (turnRefreshAttempts <= MAX_TURN_REFRESH_RETRIES) {
+                val backoff = (2000L * (1L shl (turnRefreshAttempts - 1))).coerceAtMost(8000L)
+                turnRefreshJob = scope.launch {
+                    delay(backoff)
+                    refreshTurnCredentials()
+                }
+            } else {
+                turnRefreshAttempts = 0
+                scheduleTurnRefresh(turnExpiresAtMillis)
+            }
+        }
+    }
+
+    private suspend fun runTurnRefreshRestart() {
+        if (isRestarting) return
+        restartMutex.withLock {
+            if (isRestarting) return
+            isRestarting = true
+        }
+        val callId = session?.callId
+        if (callId == null) {
+            isRestarting = false
+            return
+        }
+        try {
+            val begin = restartMutex.withLock {
+                tokens.withToken { token -> api.beginIceRestart(token, callId) }
+            }
+            activeRestartId = begin.restartId
+            activeGeneration = begin.generation
+            weOwnCurrentRestart = true
+            val deferred = CompletableDeferred<Boolean>()
+            restartAnswerDeferred = deferred
+            engine?.setRestartIdentity(begin.restartId, begin.generation)
+            engine?.restartIce(
+                restartId = begin.restartId,
+                generation = begin.generation,
+                onLocalDescription = { sdpOffer ->
+                    scope.launch {
+                        runCatching {
+                            tokens.withToken { token ->
+                                api.iceRestart(token, callId, IceRestartOfferRequest(begin.restartId, begin.generation, sdpOffer))
+                            }
+                        }
+                    }
+                },
+                onIceCandidate = ::onLocalIce,
+                onConnected = {},
+                onFailed = { deferred.complete(false) },
+            )
+            withTimeoutOrNull(10000) { deferred.await() }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            // Do not terminate a healthy call on refresh failure.
+        } finally {
+            isRestarting = false
+            restartAnswerDeferred = null
+            weOwnCurrentRestart = false
         }
     }
 
@@ -796,6 +923,12 @@ class CallRepository(
 
     private fun onSocketEvent(event: ChatSocketEvent) {
         when (event) {
+            is ChatSocketEvent.Connected -> {
+                // Do not claim recovery success on reconnect; only keep state.
+                if (isRestarting) {
+                    _isReconnecting.value = true
+                }
+            }
             is ChatSocketEvent.CallIncoming -> {
                 if (_state.value != CallState.Idle) return
                 _errorRes.value = null
@@ -809,6 +942,7 @@ class CallRepository(
                 session = newSession
                 pendingLocalIce.clear()
                 pendingRemoteIce.clear()
+                handledRemoteCandidates.clear()
                 _state.value = CallState.Incoming(newSession, event.sdpOffer)
             }
             is ChatSocketEvent.CallAnswered -> {
@@ -828,7 +962,19 @@ class CallRepository(
             }
             is ChatSocketEvent.CallIce -> {
                 if (session?.callId != event.callId) return
-                if (event.generation != null && event.generation != activeGeneration) return
+                // Reject every lower generation.
+                if (event.generation != null && event.generation < activeGeneration) return
+                // During an active restart, negotiation identity is required.
+                if (isRestarting) {
+                    if (event.restartId == null || event.generation == null) return
+                    if (event.restartId != activeRestartId || event.generation != activeGeneration) return
+                } else {
+                    if (event.generation != null && event.generation != activeGeneration && activeGeneration != 0L) return
+                }
+                // Deduplicate by generation, candidate, sdpMid, mLineIndex.
+                val dedupKey = "${event.generation ?: 0}|${event.candidate}|${event.sdpMid}|${event.sdpMLineIndex}"
+                if (dedupKey in handledRemoteCandidates) return
+                handledRemoteCandidates.add(dedupKey)
                 val candidate = IceCandidateDto(
                     candidate = event.candidate,
                     sdpMid = event.sdpMid,
@@ -841,34 +987,52 @@ class CallRepository(
             }
             is ChatSocketEvent.CallIceRestart -> {
                 if (session?.callId != event.callId) return
-                if (event.generation <= activeGeneration && lastHandledRestartId == event.restartId) return
+                // Reject lower generations; never move activeGeneration backwards.
+                if (event.generation < activeGeneration) return
+                // Exact duplicate of already handled negotiation: do not negotiate again.
+                if (event.restartId == lastHandledRestartId && event.generation == lastHandledGeneration) {
+                    if (restartOfferProcessed) return
+                }
+                // Conflicting restart id for same generation: reject.
+                if (event.generation == activeGeneration && activeRestartId != null &&
+                    activeRestartId != event.restartId) return
                 activeRestartId = event.restartId
                 activeGeneration = event.generation
                 lastHandledRestartId = event.restartId
+                lastHandledGeneration = event.generation
+                isRestarting = true
                 _isReconnecting.value = true
-                engine?.acceptOffer(
-                    sdpOffer = event.sdpOffer,
-                    onLocalDescription = { sdpAnswer ->
-                        scope.launch {
-                            runCatching {
-                                tokens.withToken { token ->
-                                    api.iceRestartAnswer(
-                                        token,
-                                        event.callId,
-                                        IceRestartAnswerRequest(event.restartId, event.generation, sdpAnswer),
-                                    )
+                restartOfferProcessed = false
+                engine?.setRestartIdentity(event.restartId, event.generation)
+                if (!restartOfferProcessed) {
+                    restartOfferProcessed = true
+                    engine?.acceptOffer(
+                        sdpOffer = event.sdpOffer,
+                        onLocalDescription = { sdpAnswer ->
+                            scope.launch {
+                                runCatching {
+                                    tokens.withToken { token ->
+                                        api.iceRestartAnswer(
+                                            token,
+                                            event.callId,
+                                            IceRestartAnswerRequest(event.restartId, event.generation, sdpAnswer),
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    },
-                    onIceCandidate = ::onLocalIce,
-                    onConnected = {},
-                    onFailed = ::onEngineFailed,
-                )
+                        },
+                        onIceCandidate = ::onLocalIce,
+                        onConnected = {},
+                        onFailed = ::onEngineFailed,
+                    )
+                }
             }
             is ChatSocketEvent.CallIceRestartAnswered -> {
                 if (session?.callId != event.callId) return
+                if (event.generation < activeGeneration) return
                 if (event.restartId != activeRestartId || event.generation != activeGeneration) return
+                if (restartAnswerApplied) return
+                restartAnswerApplied = true
                 engine?.setRemoteDescription(event.sdpAnswer)
                 restartAnswerDeferred?.complete(true)
             }
@@ -880,6 +1044,7 @@ class CallRepository(
         const val VIDEO = "VIDEO"
         const val DEFAULT_RINGING_TIMEOUT_MS = 40_000L
         const val MAX_COMPLETED_ACTIONS = 32
+        const val MAX_TURN_REFRESH_RETRIES = 3
         val TERMINAL_CALL_STATUSES = setOf(403, 404, 409)
     }
 }

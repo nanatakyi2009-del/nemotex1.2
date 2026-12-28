@@ -211,6 +211,30 @@ export class CallsService {
     if (call.status !== 'RINGING' && call.status !== 'ACTIVE') {
       throw new ConflictException('Call has ended');
     }
+    const restartActive =
+      call.restartState === 'PENDING_OFFER' || call.restartState === 'PENDING_ANSWER';
+    if (restartActive) {
+      if (!dto.restartId || dto.generation === undefined || dto.generation === null) {
+        throw new ConflictException('Restart negotiation identity is required');
+      }
+      if (dto.restartId !== call.restartId) {
+        throw new ConflictException('Incorrect restart id');
+      }
+      if (dto.generation !== call.restartGeneration) {
+        throw new ConflictException('Stale candidate generation');
+      }
+    } else if (dto.restartId || dto.generation !== undefined) {
+      // Allow untagged candidates; validate if metadata is supplied.
+      if (dto.restartId && dto.restartId !== call.restartId) {
+        throw new ConflictException('Incorrect restart id');
+      }
+      if (dto.generation !== undefined && dto.generation !== null && dto.generation !== call.restartGeneration) {
+        // Only reject when a restart has ever been granted.
+        if (call.restartGeneration > 0) {
+          throw new ConflictException('Stale candidate generation');
+        }
+      }
+    }
     const peerId = call.callerId === userId ? call.calleeId : call.callerId;
     this.realtime.emitToUsers([peerId], {
       type: 'call.ice',
@@ -262,19 +286,37 @@ export class CallsService {
     const now = Date.now();
     const expired =
       call.restartExpiresAt === null || call.restartExpiresAt.getTime() < now;
-    if (
+    const pending =
       call.restartState !== 'NONE' &&
       call.restartState !== 'COMPLETED' &&
-      !expired &&
-      call.restartInitiatorId !== userId
-    ) {
-      throw new ConflictException('Another participant owns the restart');
+      !expired;
+    if (pending && call.restartInitiatorId !== userId) {
+      // Caller is preferred: a callee may not take over an active restart.
+      if (userId !== call.callerId) {
+        throw new ForbiddenException('Original caller is the preferred restart initiator');
+      }
+      // Caller may take over a callee-owned restart.
+      if (call.restartInitiatorId !== call.callerId) {
+        // allowed takeover by caller
+      } else {
+        throw new ConflictException('Another participant owns the restart');
+      }
     }
-    if (
+    if (pending && call.restartInitiatorId === userId) {
+      // idempotent re-read; no new grant
+    }
+    const canGrant =
       call.restartState === 'NONE' ||
       call.restartState === 'COMPLETED' ||
-      expired
-    ) {
+      expired;
+    // Original caller preference: callee may only begin when no caller-owned
+    // restart is pending. A callee begin with no pending restart is allowed
+    // only as a takeover after expiry.
+    if (canGrant && userId !== call.callerId && !expired && call.restartState !== 'COMPLETED') {
+      // Fresh (NONE) start by callee: prefer caller; reject unless caller absent.
+      throw new ForbiddenException('Original caller is the preferred restart initiator');
+    }
+    if (canGrant) {
       call.restartGeneration += 1;
       call.restartId = randomUUID();
       call.restartInitiatorId = userId;

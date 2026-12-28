@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 
 class NetworkMonitor(
     context: Context,
@@ -17,14 +16,16 @@ class NetworkMonitor(
 
     fun start() {
         if (registered) return
-        val request = NetworkRequest.Builder().build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 onAvailableChanged(true)
             }
 
             override fun onLost(network: Network) {
-                onAvailableChanged(false)
+                // Only the default network's loss matters. A secondary network
+                // disappearing does not mean connectivity is gone.
+                val active = connectivityManager.activeNetwork
+                onAvailableChanged(active != null && hasInternet(active))
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -34,10 +35,13 @@ class NetworkMonitor(
         }
         callback = cb
         try {
-            connectivityManager.registerNetworkCallback(request, cb)
+            connectivityManager.registerDefaultNetworkCallback(cb)
             registered = true
+            val active = connectivityManager.activeNetwork
+            onAvailableChanged(active != null && hasInternet(active))
         } catch (_: Exception) {
             registered = false
+            callback = null
         }
     }
 
@@ -50,5 +54,10 @@ class NetworkMonitor(
         }
         callback = null
         registered = false
+    }
+
+    private fun hasInternet(network: Network): Boolean {
+        val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 }
