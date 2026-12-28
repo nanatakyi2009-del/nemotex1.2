@@ -91,6 +91,31 @@ class IncomingCallActionReceiverTest {
     }
 
     @Test
+    fun pendingResultFinishesWhenTheActionTakesUnusuallyLong() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        CallServiceBridge.acceptCall = {
+            started.countDown()
+            // Simulates a slow recovery request that outlives the broadcast.
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val finished = AtomicBoolean(false)
+
+        IncomingCallActionReceiver().handleAction(
+            action = IncomingCallActionReceiver.ACTION_ACCEPT,
+            callId = "call-slow",
+            finishAction = { finished.set(true) },
+            timeoutMs = 100,
+        )
+
+        assertTrue("The async action did not start", started.await(5, TimeUnit.SECONDS))
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!finished.get() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertTrue("The pending result must finish even when the action is slow", finished.get())
+        release.countDown()
+    }
+
+    @Test
     fun unsupportedActionDoesNothing() {
         val called = AtomicBoolean(false)
         CallServiceBridge.acceptCall = { called.set(true) }

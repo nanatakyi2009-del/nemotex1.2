@@ -4,10 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Handles the Accept and Decline actions of the incoming-call notification.
@@ -21,21 +23,49 @@ import kotlinx.coroutines.launch
 class IncomingCallActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pendingResult = goAsync()
-        val action = intent.action
-        val callId = intent.getStringExtra(EXTRA_CALL_ID)
+        handleAction(
+            action = intent.action,
+            callId = intent.getStringExtra(EXTRA_CALL_ID),
+            finishAction = { pendingResult?.finish() },
+        )
+    }
+
+    /**
+     * Runs the action and finishes the pending result after the work completes.
+     * A slow recovery cannot keep the broadcast open: the pending result always
+     * finishes within [timeoutMs]. The action may still complete in the
+     * background and update the call state when the server responds.
+     */
+    internal fun handleAction(
+        action: String?,
+        callId: String?,
+        finishAction: () -> Unit,
+        timeoutMs: Long = ACTION_TIMEOUT_MS,
+    ) {
         if (!isSupportedAction(action) || callId.isNullOrBlank()) {
-            pendingResult?.finish()
+            runCatching { finishAction() }
             return
         }
-        val appContext = context.applicationContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
+            val actionJob = launch {
+                try {
+                    dispatch(action, callId)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w(TAG, "Incoming call action failed", error)
+                }
+            }
             try {
-                dispatch(action, callId)
-            } catch (error: Exception) {
-                Log.w(TAG, "Incoming call action failed", error)
+                val joined = withTimeoutOrNull(timeoutMs) { actionJob.join() }
+                if (joined == null) {
+                    Log.w(TAG, "Incoming call action is still running after ${timeoutMs}ms")
+                }
             } finally {
-                pendingResult?.finish()
+                // Finish the pending result even if joining failed, so the
+                // broadcast never leaks and never times out in the system.
+                runCatching { finishAction() }
             }
         }
     }
@@ -44,6 +74,7 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
         const val ACTION_ACCEPT = "com.nemotex.app.action.ACCEPT_CALL"
         const val ACTION_DECLINE = "com.nemotex.app.action.DECLINE_CALL"
         const val EXTRA_CALL_ID = "callId"
+        internal const val ACTION_TIMEOUT_MS = 9_000L
         private const val TAG = "IncomingCallAction"
 
         internal fun isSupportedAction(action: String?): Boolean =

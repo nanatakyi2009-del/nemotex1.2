@@ -352,17 +352,24 @@ class CallRepository(
         } catch (error: Exception) {
             _errorRes.value = when {
                 error is ApiException && error.statusCode == 401 -> R.string.error_session_expired
-                error is ApiException && error.statusCode in setOf(403, 404, 409) ->
+                error is ApiException && error.statusCode in TERMINAL_CALL_STATUSES ->
                     R.string.error_call_unavailable
                 error is ApiException -> R.string.error_call_failed
                 else -> R.string.error_network
             }
-            appContext?.let { IncomingCallNotifications.cancel(it, callId) }
+            // Only a terminal response proves the call is gone. Network, timeout,
+            // server and expired-session failures keep the notification so the
+            // user can retry Accept once the connection or session is restored.
+            if (error is ApiException && error.statusCode in TERMINAL_CALL_STATUSES) {
+                appContext?.let { IncomingCallNotifications.cancel(it, callId) }
+            }
             return false
         }
         val offer = call.sdpOffer
         if (call.calleeId != myId) {
+            // The call belongs to another user, so it is terminal for this device.
             _errorRes.value = R.string.error_call_unavailable
+            appContext?.let { IncomingCallNotifications.cancel(it, callId) }
             return false
         }
         if (call.status != "RINGING" || offer.isNullOrBlank() || isExpired(call)) {
@@ -594,5 +601,6 @@ class CallRepository(
         const val VIDEO = "VIDEO"
         const val DEFAULT_RINGING_TIMEOUT_MS = 40_000L
         const val MAX_COMPLETED_ACTIONS = 32
+        val TERMINAL_CALL_STATUSES = setOf(403, 404, 409)
     }
 }
