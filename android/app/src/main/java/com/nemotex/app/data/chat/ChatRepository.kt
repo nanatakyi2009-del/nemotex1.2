@@ -24,8 +24,10 @@ import com.nemotex.app.data.remote.MemberDto
 import com.nemotex.app.data.remote.MessageDto
 import com.nemotex.app.data.remote.SendMessageRequest
 import com.nemotex.app.data.remote.UpdateConversationRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -48,6 +50,7 @@ class ChatRepository(
 ) {
     private var started = false
     private val sendLock = Mutex()
+    private val syncLock = Mutex()
 
     fun start() {
         if (started) return
@@ -171,7 +174,38 @@ class ChatRepository(
     suspend fun syncMissed() {
         val myId = tokens.currentUserId() ?: return
         for (checkpoint in messages.maxSeqByConversation()) {
-            runCatching { syncConversation(checkpoint, myId) }
+            ignoreFailure { syncConversation(checkpoint, myId) }
+        }
+    }
+
+    /**
+     * Pulls missed messages and refreshes the conversation list when the app
+     * returns to the foreground. Does nothing when a sync is already running.
+     */
+    suspend fun syncOnForeground() {
+        if (tokens.currentUserId() == null) return
+        syncAndRefresh()
+    }
+
+    /** Single-flight sync so socket open and foreground return do not duplicate work. */
+    private suspend fun syncAndRefresh() {
+        if (!syncLock.tryLock()) return
+        try {
+            ignoreFailure { syncMissed() }
+            ignoreFailure { refreshConversations() }
+        } finally {
+            syncLock.unlock()
+        }
+    }
+
+    /** Runs one sync task without hiding coroutine cancellation. */
+    private suspend fun ignoreFailure(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // One failed request must not block the other sync tasks.
         }
     }
 
@@ -436,9 +470,12 @@ class ChatRepository(
     suspend fun onSocketEvent(event: ChatSocketEvent) {
         when (event) {
             ChatSocketEvent.Connected -> {
-                resendQueued()
-                syncMissed()
-                runCatching { refreshConversations() }
+                // Incoming sync starts at once. Outbound retries run in parallel
+                // and never hold back missed messages or conversation refresh.
+                coroutineScope {
+                    launch { ignoreFailure { syncAndRefresh() } }
+                    launch { ignoreFailure { resendQueued() } }
+                }
             }
             is ChatSocketEvent.MessageNew -> {
                 val myId = tokens.currentUserId()

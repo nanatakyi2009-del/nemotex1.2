@@ -11,6 +11,7 @@ import com.nemotex.app.data.auth.AuthRepository
 import com.nemotex.app.data.auth.AuthState
 import com.nemotex.app.data.auth.EncryptedTokenStore
 import com.nemotex.app.data.call.CallRepository
+import com.nemotex.app.data.call.NetworkMonitor
 import com.nemotex.app.data.call.WebRtcCallEngine
 import com.nemotex.app.data.chat.ChatRepository
 import com.nemotex.app.feature.chats.cleanupMediaCache
@@ -85,6 +86,15 @@ class AppContainer(context: Context) {
         tokens = authRepository,
         scope = appScope,
     )
+    private val chatNetworkMonitor = NetworkMonitor(
+        context = appContext,
+        onAvailableChanged = { available ->
+            chatSocket.onNetworkChanged(available, networkChanged = false)
+        },
+        onDefaultNetworkChanged = {
+            chatSocket.onNetworkChanged(true, networkChanged = true)
+        },
+    )
     val nearbyChatRepository = NearbyChatRepository(
         transport = NearbyConnectionsTransport(appContext),
         conversations = database.conversationDao(),
@@ -135,6 +145,7 @@ class AppContainer(context: Context) {
             Log.w("NEMOTEX-NET", "API configuration warning: $problem")
         }
         callRepository.start()
+        chatNetworkMonitor.start()
         // Remove the push token before the session ends, while the token is still valid.
         authRepository.setBeforeLogout {
             pushRegistrar.onSignOut()

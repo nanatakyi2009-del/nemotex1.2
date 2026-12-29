@@ -12,13 +12,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
 import com.nemotex.app.navigation.NemotexNavHost
 import com.nemotex.app.push.NotificationTap
 import com.nemotex.app.push.PendingNotificationTarget
 import com.nemotex.app.ui.theme.NemotexTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val notificationTarget = PendingNotificationTarget()
+    private var hasBeenStarted = false
     private val mainViewModel: MainViewModel by viewModels {
         MainViewModel.factory((application as NemotexApplication).container.callRepository)
     }
@@ -54,6 +57,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val container = (application as NemotexApplication).container
+        if (hasBeenStarted) {
+            // Returning from the background: pull messages missed while the
+            // socket may have looked open but was not receiving.
+            lifecycleScope.launch {
+                container.chatRepository.syncOnForeground()
+            }
+        }
+        hasBeenStarted = true
     }
 
     override fun onNewIntent(intent: Intent) {

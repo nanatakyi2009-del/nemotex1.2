@@ -8,6 +8,7 @@ import com.nemotex.app.data.remote.PeerDto
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -172,11 +174,18 @@ interface ChatSocket {
     val events: SharedFlow<ChatSocketEvent>
     fun start()
     fun stop()
+
+    /**
+     * Android network availability changed. [networkChanged] is true when
+     * the default network switched, for example from Wi-Fi to mobile data.
+     */
+    fun onNetworkChanged(available: Boolean, networkChanged: Boolean = false) {}
 }
 
 /**
  * OkHttp WebSocket client. It connects with the current access token, emits
- * server events, and reconnects with a short delay after a drop.
+ * server events, and reconnects with a bounded, jittered delay after a drop.
+ * Network availability events wake the reconnect wait immediately.
  */
 class OkHttpChatSocket(
     private val url: String,
@@ -184,35 +193,73 @@ class OkHttpChatSocket(
     private val tokens: SessionProvider,
     private val scope: CoroutineScope,
     private val log: (String) -> Unit = { message -> Log.w("NEMOTEX-NET", message) },
+    private val initialReconnectDelayMs: Long = INITIAL_RECONNECT_DELAY_MS,
+    private val maxReconnectDelayMs: Long = MAX_RECONNECT_DELAY_MS,
 ) : ChatSocket {
     private val _events = MutableSharedFlow<ChatSocketEvent>(extraBufferCapacity = 64)
     override val events: SharedFlow<ChatSocketEvent> = _events.asSharedFlow()
     private var job: Job? = null
+    @Volatile
     private var socket: WebSocket? = null
+    @Volatile
+    private var connected = false
     @Volatile
     private var stopped = true
     private var reconnectAttempt = 0
+    private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
 
+    @Synchronized
     override fun start() {
         if (job?.isActive == true) return
         stopped = false
+        connected = false
+        reconnectAttempt = 0
+        drainReconnectSignals()
         job = scope.launch { loop() }
     }
 
+    @Synchronized
     override fun stop() {
         stopped = true
+        connected = false
         reconnectAttempt = 0
-        socket?.close(1000, "bye")
+        val current = socket
         socket = null
+        current?.close(1000, "bye")
         job?.cancel()
         job = null
+        drainReconnectSignals()
+    }
+
+    override fun onNetworkChanged(available: Boolean, networkChanged: Boolean) {
+        if (stopped) return
+        if (!available) {
+            // Drop the dead socket now instead of waiting for a ping timeout.
+            val current = socket
+            socket = null
+            current?.cancel()
+            return
+        }
+        // Start the next attempt with the shortest delay.
+        reconnectAttempt = 0
+        val current = socket
+        when {
+            current == null -> reconnectSignal.trySend(Unit)
+            networkChanged -> {
+                socket = null
+                current.cancel()
+                reconnectSignal.trySend(Unit)
+            }
+            // The socket failed or is failing. Wake the wait as soon as it starts.
+            !connected -> reconnectSignal.trySend(Unit)
+        }
     }
 
     private suspend fun loop() {
         while (!stopped && currentCoroutineContext().isActive) {
             val token = tokens.freshToken()
             if (token == null) {
-                delay(nextReconnectDelay())
+                waitBeforeRetry()
                 continue
             }
             val closed = CompletableDeferred<Unit>()
@@ -224,7 +271,13 @@ class OkHttpChatSocket(
                 request,
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (stopped) {
+                            webSocket.close(1000, "bye")
+                            return
+                        }
+                        connected = true
                         reconnectAttempt = 0
+                        drainReconnectSignals()
                         _events.tryEmit(ChatSocketEvent.Connected)
                     }
 
@@ -233,15 +286,18 @@ class OkHttpChatSocket(
                     }
 
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        connected = false
                         webSocket.close(code, reason)
                         closed.complete(Unit)
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        connected = false
                         closed.complete(Unit)
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        connected = false
                         val reason = t.message.orEmpty()
                             .replace('\n', ' ')
                             .replace('\r', ' ')
@@ -255,17 +311,41 @@ class OkHttpChatSocket(
                 },
             )
             socket = ws
+            if (stopped) {
+                ws.close(1000, "bye")
+                break
+            }
             closed.await()
-            socket = null
+            if (socket === ws) socket = null
+            connected = false
             if (!stopped) {
-                delay(nextReconnectDelay())
+                waitBeforeRetry()
             }
         }
     }
 
+    /** Waits for the backoff delay, or earlier when network availability returns. */
+    private suspend fun waitBeforeRetry() {
+        val waitMs = nextReconnectDelay()
+        val signalled = withTimeoutOrNull(waitMs) {
+            reconnectSignal.receive()
+            true
+        } ?: false
+        if (signalled) {
+            reconnectAttempt = 0
+            drainReconnectSignals()
+        }
+    }
+
+    private fun drainReconnectSignals() {
+        while (reconnectSignal.tryReceive().isSuccess) {
+            // Remove stale wake-up signals.
+        }
+    }
+
     private suspend fun nextReconnectDelay(): Long {
-        val exponential = (INITIAL_RECONNECT_DELAY_MS * (1L shl reconnectAttempt.coerceAtMost(5)))
-            .coerceAtMost(MAX_RECONNECT_DELAY_MS)
+        val exponential = (initialReconnectDelayMs * (1L shl reconnectAttempt.coerceAtMost(5)))
+            .coerceAtMost(maxReconnectDelayMs)
         reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(6)
         val jitter = Random.nextLong(0L, (exponential / 2).coerceAtLeast(1L))
         return exponential + jitter

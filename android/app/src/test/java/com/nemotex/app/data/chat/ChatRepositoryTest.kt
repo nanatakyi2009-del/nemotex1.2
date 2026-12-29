@@ -27,6 +27,7 @@ import com.nemotex.app.data.remote.PublicUserDto
 import com.nemotex.app.data.remote.ReadResultDto
 import com.nemotex.app.data.remote.SendMessageRequest
 import com.nemotex.app.data.remote.UpdateConversationRequest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -174,6 +177,9 @@ private class FakeChatApi : ChatApi {
     var pages = ArrayDeque<MessagesPageDto>()
     var failNextSend = false
     var failSendsRemaining = 0
+    var sendGate: CompletableDeferred<Unit>? = null
+    var messagesGate: CompletableDeferred<Unit>? = null
+    var messagesError: ApiException? = null
     val sentRequests = mutableListOf<SendMessageRequest>()
     val messageCalls = mutableListOf<MessageCall>()
     val readCalls = mutableListOf<Pair<String, Int>>()
@@ -294,6 +300,8 @@ private class FakeChatApi : ChatApi {
         limit: Int,
     ): MessagesPageDto {
         messageCalls += MessageCall(conversationId, beforeSeq, afterSeq, limit)
+        messagesGate?.await()
+        messagesError?.let { throw it }
         return pages.removeFirstOrNull() ?: MessagesPageDto(emptyList(), hasMore = false)
     }
 
@@ -303,6 +311,7 @@ private class FakeChatApi : ChatApi {
         request: SendMessageRequest,
     ): MessageDto {
         sentRequests += request
+        sendGate?.await()
         if (failNextSend) {
             failNextSend = false
             throw ApiException(500, "Server error")
@@ -1015,5 +1024,150 @@ class ChatRepositoryTest {
         assertEquals(listOf(3, 4), api.messageCalls.map { it.afterSeq })
         assertNotNull(messageDao.findByClientMessageId("c-4"))
         assertNotNull(messageDao.findByClientMessageId("c-5"))
+    }
+
+    @Test
+    fun incomingSyncStartsPromptlyWhileOutboundResendIsSlow() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation(unread = 1))
+        seedConfirmedMessage(seq = 10)
+        messageDao.upsert(
+            MessageEntity("local-failed", CONVERSATION_ID, "c-failed", "me", "Outbound", MessageStatus.FAILED, 2L),
+        )
+        api.pages += MessagesPageDto(listOf(serverMessage("m11", 11, "peer", "Missed")), hasMore = false)
+        val sendGate = CompletableDeferred<Unit>()
+        api.sendGate = sendGate
+
+        val job = launch { repository.onSocketEvent(ChatSocketEvent.Connected) }
+        runCurrent()
+
+        // The missed message and list refresh finish while the outbound send waits.
+        assertNotNull(messageDao.findByClientMessageId("c-11"))
+        assertEquals(1, conversationDao.findById(CONVERSATION_ID)!!.unreadCount)
+        assertEquals(listOf("c-failed"), api.sentRequests.map { it.clientMessageId })
+        assertTrue(job.isActive)
+
+        sendGate.complete(Unit)
+        job.join()
+
+        assertEquals(1, api.sentRequests.size)
+        assertEquals("c-failed", api.sentRequests.single().clientMessageId)
+        val outbound = messageDao.findByClientMessageId("c-failed")!!
+        assertEquals(MessageStatus.SENT, outbound.status)
+        assertEquals("srv-c-failed", outbound.serverId)
+        assertEquals(1, messageDao.rows.values.count { it.clientMessageId == "c-failed" })
+    }
+
+    @Test
+    fun incomingSyncAndConversationRefreshRunWhenOutboundResendFails() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation(unread = 2))
+        seedConfirmedMessage(seq = 10)
+        messageDao.upsert(
+            MessageEntity("local-failed", CONVERSATION_ID, "c-failed", "me", "Outbound", MessageStatus.FAILED, 2L),
+        )
+        api.failSendsRemaining = 1
+        api.pages += MessagesPageDto(listOf(serverMessage("m11", 11, "peer", "Missed")), hasMore = false)
+
+        repository.onSocketEvent(ChatSocketEvent.Connected)
+
+        assertNotNull(messageDao.findByClientMessageId("c-11"))
+        assertEquals(2, conversationDao.findById(CONVERSATION_ID)!!.unreadCount)
+        assertEquals(MessageStatus.FAILED, messageDao.findByClientMessageId("c-failed")!!.status)
+    }
+
+    @Test
+    fun conversationRefreshStillRunsWhenMissedSyncFails() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation(unread = 3))
+        seedConfirmedMessage(seq = 10)
+        api.messagesError = ApiException(500, "Sync failed")
+
+        repository.onSocketEvent(ChatSocketEvent.Connected)
+
+        assertEquals(3, conversationDao.findById(CONVERSATION_ID)!!.unreadCount)
+        assertTrue(api.messageCalls.isNotEmpty())
+    }
+
+    @Test
+    fun foregroundSyncPullsMissedMessagesAndRefreshesConversations() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation(unread = 1))
+        seedConfirmedMessage(seq = 10)
+        api.pages += MessagesPageDto(listOf(serverMessage("m11", 11, "peer", "Missed")), hasMore = false)
+
+        repository.syncOnForeground()
+
+        assertNotNull(messageDao.findByClientMessageId("c-11"))
+        assertEquals(listOf(10), api.messageCalls.map { it.afterSeq })
+        assertEquals(1, conversationDao.findById(CONVERSATION_ID)!!.unreadCount)
+    }
+
+    @Test
+    fun foregroundSyncSkipsWhenSyncIsAlreadyRunning() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation(unread = 1))
+        seedConfirmedMessage(seq = 10)
+        api.pages += MessagesPageDto(listOf(serverMessage("m11", 11, "peer", "Missed")), hasMore = false)
+        val gate = CompletableDeferred<Unit>()
+        api.messagesGate = gate
+
+        val first = launch { repository.syncOnForeground() }
+        runCurrent()
+        assertEquals(1, api.messageCalls.size)
+
+        repository.syncOnForeground()
+        assertEquals(1, api.messageCalls.size)
+
+        gate.complete(Unit)
+        first.join()
+        assertNotNull(messageDao.findByClientMessageId("c-11"))
+        assertEquals(1, api.messageCalls.size)
+    }
+
+    @Test
+    fun reconnectDeltaSyncMultiPageKeepsOrderAndDeduplicatesSocketEcho() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation(unread = 4))
+        seedConfirmedMessage(seq = 10)
+        // The socket event for seq 11 arrives before the delta sync finishes.
+        repository.onSocketEvent(
+            ChatSocketEvent.MessageNew(CONVERSATION_ID, serverMessage("m11", 11, "peer", "Eleven")),
+        )
+        api.pages += MessagesPageDto(
+            listOf(
+                serverMessage("m11", 11, "peer", "Eleven"),
+                serverMessage("m12", 12, "peer", "Twelve"),
+            ),
+            hasMore = true,
+        )
+        api.pages += MessagesPageDto(
+            listOf(serverMessage("m13", 13, "peer", "Thirteen")),
+            hasMore = false,
+        )
+
+        repository.onSocketEvent(ChatSocketEvent.Connected)
+
+        assertEquals(listOf(11, 12), api.messageCalls.map { it.afterSeq })
+        val serverMessages = messageDao.rows.values.filter { it.seq != null }
+        assertEquals(listOf(10, 11, 12, 13), serverMessages.mapNotNull { it.seq }.sorted())
+        assertEquals(1, messageDao.rows.values.count { it.clientMessageId == "c-11" })
+        assertEquals(4, serverMessages.size)
+    }
+
+    private suspend fun seedConfirmedMessage(seq: Int) {
+        messageDao.upsert(
+            MessageEntity(
+                id = "m$seq",
+                conversationId = CONVERSATION_ID,
+                clientMessageId = "c-$seq",
+                senderId = "me",
+                body = "Old",
+                status = MessageStatus.SENT,
+                createdAt = 1L,
+                serverId = "m$seq",
+                seq = seq,
+            ),
+        )
     }
 }
