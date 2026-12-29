@@ -194,6 +194,8 @@ data class IceCandidateDto(
     val candidate: String,
     val sdpMid: String? = null,
     val sdpMLineIndex: Int? = null,
+    val restartId: String? = null,
+    val generation: Long? = null,
 )
 
 @Serializable
@@ -201,6 +203,28 @@ data class CallIceRequest(
     val candidate: String,
     val sdpMid: String? = null,
     val sdpMLineIndex: Int? = null,
+    val restartId: String? = null,
+    val generation: Long? = null,
+)
+
+@Serializable
+data class IceRestartBeginDto(
+    val restartId: String,
+    val generation: Long,
+)
+
+@Serializable
+data class IceRestartOfferRequest(
+    val restartId: String,
+    val generation: Long,
+    val sdpOffer: String,
+)
+
+@Serializable
+data class IceRestartAnswerRequest(
+    val restartId: String,
+    val generation: Long,
+    val sdpAnswer: String,
 )
 
 @Serializable

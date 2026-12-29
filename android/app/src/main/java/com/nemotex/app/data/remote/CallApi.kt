@@ -7,6 +7,9 @@ interface CallApi {
     suspend fun start(accessToken: String, request: StartCallRequest): CallDto
     suspend fun answer(accessToken: String, callId: String, request: AnswerCallRequest): CallDto
     suspend fun ice(accessToken: String, callId: String, request: CallIceRequest)
+    suspend fun beginIceRestart(accessToken: String, callId: String): IceRestartBeginDto = throw NotImplementedError()
+    suspend fun iceRestart(accessToken: String, callId: String, request: IceRestartOfferRequest): Unit = throw NotImplementedError()
+    suspend fun iceRestartAnswer(accessToken: String, callId: String, request: IceRestartAnswerRequest): Unit = throw NotImplementedError()
     suspend fun decline(accessToken: String, callId: String)
     suspend fun end(accessToken: String, callId: String)
 }
@@ -43,6 +46,21 @@ class HttpCallApi(private val client: ApiClient) : CallApi {
     override suspend fun ice(accessToken: String, callId: String, request: CallIceRequest) {
         val body = json.encodeToString(CallIceRequest.serializer(), request)
         client.post("calls/$callId/ice", token = accessToken, body = body)
+    }
+
+    override suspend fun beginIceRestart(accessToken: String, callId: String): IceRestartBeginDto {
+        val response = client.post("calls/$callId/ice-restart/begin", token = accessToken)
+        return json.decodeFromString(IceRestartBeginDto.serializer(), response)
+    }
+
+    override suspend fun iceRestart(accessToken: String, callId: String, request: IceRestartOfferRequest) {
+        val body = json.encodeToString(IceRestartOfferRequest.serializer(), request)
+        client.post("calls/$callId/ice-restart", token = accessToken, body = body)
+    }
+
+    override suspend fun iceRestartAnswer(accessToken: String, callId: String, request: IceRestartAnswerRequest) {
+        val body = json.encodeToString(IceRestartAnswerRequest.serializer(), request)
+        client.post("calls/$callId/ice-restart/answer", token = accessToken, body = body)
     }
 
     override suspend fun decline(accessToken: String, callId: String) {

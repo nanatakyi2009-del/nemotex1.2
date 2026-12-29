@@ -51,6 +51,7 @@ fun CallScreen(
     val muted by viewModel.muted.collectAsStateWithLifecycle()
     val errorRes by viewModel.errorRes.collectAsStateWithLifecycle()
     val autoAcceptCallId by viewModel.autoAcceptCallId.collectAsStateWithLifecycle()
+    val isReconnecting by viewModel.isReconnecting.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var asked by remember { mutableStateOf(false) }
     var permissionDenied by remember { mutableStateOf(false) }
@@ -181,7 +182,8 @@ fun CallScreen(
                     }
                     CallStatus(
                         session = current.session,
-                        statusText = stringResource(inCallRes(current.session.kind)),
+                        statusText = if (isReconnecting) stringResource(R.string.call_reconnecting)
+                        else stringResource(inCallRes(current.session.kind)),
                     )
                     Spacer(Modifier.height(20.dp))
                     Row(

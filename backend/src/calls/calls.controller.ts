@@ -12,7 +12,13 @@ import {
 import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CallConfigView } from './calls.config';
-import { AnswerCallDto, IceCandidateDto, StartCallDto } from './calls.dto';
+import {
+  AnswerCallDto,
+  IceCandidateDto,
+  IceRestartAnswerDto,
+  IceRestartOfferDto,
+  StartCallDto,
+} from './calls.dto';
 import { CallsService, CallView } from './calls.service';
 
 @Controller('calls')
@@ -66,6 +72,38 @@ export class CallsController {
     @Body() dto: IceCandidateDto,
   ): void {
     this.calls.relayIce(user.userId, id, dto);
+  }
+
+  /** Begins server-authoritative ICE restart ownership. */
+  @Post(':id/ice-restart/begin')
+  @HttpCode(HttpStatus.OK)
+  beginIceRestart(
+    @CurrentUser() user: { userId: string },
+    @Param('id', ParseUUIDPipe) id: string,
+  ): { restartId: string; generation: number } {
+    return this.calls.beginIceRestart(user.userId, id);
+  }
+
+  /** Submits and relays an ICE restart offer. */
+  @Post(':id/ice-restart')
+  @HttpCode(HttpStatus.OK)
+  iceRestart(
+    @CurrentUser() user: { userId: string },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: IceRestartOfferDto,
+  ): { restartId: string; generation: number } {
+    return this.calls.submitIceRestartOffer(user.userId, id, dto);
+  }
+
+  /** Submits and relays an ICE restart answer. */
+  @Post(':id/ice-restart/answer')
+  @HttpCode(HttpStatus.OK)
+  iceRestartAnswer(
+    @CurrentUser() user: { userId: string },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: IceRestartAnswerDto,
+  ): { restartId: string; generation: number } {
+    return this.calls.submitIceRestartAnswer(user.userId, id, dto);
   }
 
   /** Callee rejects a ringing call. Sends `call.declined` to the caller. */
