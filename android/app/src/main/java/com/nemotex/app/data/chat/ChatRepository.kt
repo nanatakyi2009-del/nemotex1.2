@@ -34,6 +34,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Messaging store: the server is the source of truth, Room is the local cache
@@ -51,6 +52,7 @@ class ChatRepository(
     private var started = false
     private val sendLock = Mutex()
     private val syncLock = Mutex()
+    private val syncRerunRequested = AtomicBoolean(false)
 
     fun start() {
         if (started) return
@@ -180,21 +182,32 @@ class ChatRepository(
 
     /**
      * Pulls missed messages and refreshes the conversation list when the app
-     * returns to the foreground. Does nothing when a sync is already running.
+     * returns to the foreground. A request that arrives during a running sync
+     * is coalesced into one extra pass after it finishes.
      */
     suspend fun syncOnForeground() {
         if (tokens.currentUserId() == null) return
         syncAndRefresh()
     }
 
-    /** Single-flight sync so socket open and foreground return do not duplicate work. */
+    /**
+     * Single-flight sync. Concurrent triggers never start parallel syncs and
+     * never get lost: they set a rerun flag that the owner drains.
+     */
     private suspend fun syncAndRefresh() {
-        if (!syncLock.tryLock()) return
-        try {
-            ignoreFailure { syncMissed() }
-            ignoreFailure { refreshConversations() }
-        } finally {
-            syncLock.unlock()
+        syncRerunRequested.set(true)
+        while (true) {
+            if (!syncLock.tryLock()) return
+            try {
+                while (syncRerunRequested.getAndSet(false)) {
+                    ignoreFailure { syncMissed() }
+                    ignoreFailure { refreshConversations() }
+                }
+            } finally {
+                syncLock.unlock()
+            }
+            // A caller may have set the flag and lost tryLock right before unlock.
+            if (!syncRerunRequested.get()) return
         }
     }
 
@@ -315,10 +328,16 @@ class ChatRepository(
                 api.sendMessage(token, local.conversationId, local.toSendRequest())
             }
             confirm(local, sent)
+        } catch (error: CancellationException) {
+            // Cancellation must propagate; resendQueued will pick up the row later.
+            throw error
         } catch (error: Exception) {
-            // Mark FAILED before releasing the lock, or a reconnect replay
-            // could confirm the row and then get overwritten as FAILED.
-            messages.updateStatus(local.id, MessageStatus.FAILED, null, null)
+            // Delta sync or the socket echo may already have confirmed the row
+            // from the server. Never downgrade a confirmed message to FAILED.
+            val current = messages.findById(local.id)
+            if (current != null && current.serverId == null && MessageStateMachine.isQueued(current.status)) {
+                messages.updateStatus(local.id, MessageStatus.FAILED, null, null)
+            }
             throw error
         }
     }
@@ -353,8 +372,10 @@ class ChatRepository(
                 }
                 try {
                     deliver(current)
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (_: Exception) {
-                    // deliver already marked the row FAILED.
+                    // deliver already marked the row FAILED when it is still unconfirmed.
                 }
             }
         }
@@ -481,14 +502,18 @@ class ChatRepository(
                 val myId = tokens.currentUserId()
                 val incoming = event.message
                 val conversation = conversations.findById(event.conversationId)
+                // A duplicate event (for example from a socket during a switch)
+                // updates the stored row but must not count as unread twice.
+                val alreadyStored = messages.findByClientMessageId(incoming.clientMessageId) != null
                 storeRemote(incoming, myId, conversation?.peerLastReadSeq)
                 if (conversation != null) {
                     val fromPeer = incoming.senderId != myId
+                    val countsAsNew = fromPeer && !alreadyStored
                     conversations.upsert(
                         conversation.copy(
                             lastMessagePreview = incoming.previewText(),
                             lastMessageAt = parseTime(incoming.createdAt),
-                            unreadCount = if (fromPeer) conversation.unreadCount + 1 else conversation.unreadCount,
+                            unreadCount = if (countsAsNew) conversation.unreadCount + 1 else conversation.unreadCount,
                         ),
                     )
                 }

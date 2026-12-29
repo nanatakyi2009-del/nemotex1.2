@@ -53,6 +53,7 @@ import java.util.concurrent.TimeUnit
 class AppContainer(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val appContext = context.applicationContext
+    private val foregroundGate = ForegroundSyncGate()
 
     private val database = NemotexDatabase.getInstance(context)
     private val apiClient = ApiClient(BuildConfig.API_BASE_URL)
@@ -182,6 +183,12 @@ class AppContainer(context: Context) {
             }
         }
     }
+
+    /** Records an Activity start and returns true when the app returned to the foreground. */
+    fun onActivityStarted(): Boolean = foregroundGate.onActivityStarted()
+
+    /** Records that no Activity is visible. */
+    fun onActivityStopped() = foregroundGate.onActivityStopped()
 
     /** Called when FCM issues a new token for this device. */
     fun onPushTokenRefreshed(token: String) {

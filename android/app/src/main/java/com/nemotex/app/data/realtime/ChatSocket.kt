@@ -205,7 +205,11 @@ class OkHttpChatSocket(
     private var connected = false
     @Volatile
     private var stopped = true
+    @Volatile
     private var reconnectAttempt = 0
+    /** Identity of the connection the loop currently owns. Stale callbacks fail this check. */
+    @Volatile
+    private var connectionToken: Any? = null
     private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
 
     @Synchronized
@@ -214,6 +218,7 @@ class OkHttpChatSocket(
         stopped = false
         connected = false
         reconnectAttempt = 0
+        connectionToken = null
         drainReconnectSignals()
         job = scope.launch { loop() }
     }
@@ -225,31 +230,41 @@ class OkHttpChatSocket(
         reconnectAttempt = 0
         val current = socket
         socket = null
-        current?.close(1000, "bye")
+        connectionToken = null
+        if (current != null) {
+            // close() returns false while the handshake is still in progress.
+            if (!current.close(1000, "bye")) current.cancel()
+        }
         job?.cancel()
         job = null
         drainReconnectSignals()
     }
 
+    @Synchronized
     override fun onNetworkChanged(available: Boolean, networkChanged: Boolean) {
         if (stopped) return
         if (!available) {
             // Drop the dead socket now instead of waiting for a ping timeout.
             val current = socket
             socket = null
+            connectionToken = null
+            connected = false
             current?.cancel()
             return
         }
         // Start the next attempt with the shortest delay.
         reconnectAttempt = 0
         val current = socket
+        if (networkChanged) {
+            socket = null
+            connectionToken = null
+            connected = false
+            current?.cancel()
+            reconnectSignal.trySend(Unit)
+            return
+        }
         when {
             current == null -> reconnectSignal.trySend(Unit)
-            networkChanged -> {
-                socket = null
-                current.cancel()
-                reconnectSignal.trySend(Unit)
-            }
             // The socket failed or is failing. Wake the wait as soon as it starts.
             !connected -> reconnectSignal.trySend(Unit)
         }
@@ -263,6 +278,8 @@ class OkHttpChatSocket(
                 continue
             }
             val closed = CompletableDeferred<Unit>()
+            val connection = Any()
+            connectionToken = connection
             val request = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer $token")
@@ -271,53 +288,87 @@ class OkHttpChatSocket(
                 request,
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
-                        if (stopped) {
-                            webSocket.close(1000, "bye")
-                            return
+                        val accepted = synchronized(this@OkHttpChatSocket) {
+                            if (stopped || connectionToken !== connection) {
+                                false
+                            } else {
+                                socket = webSocket
+                                connected = true
+                                reconnectAttempt = 0
+                                drainReconnectSignals()
+                                _events.tryEmit(ChatSocketEvent.Connected)
+                                true
+                            }
                         }
-                        connected = true
-                        reconnectAttempt = 0
-                        drainReconnectSignals()
-                        _events.tryEmit(ChatSocketEvent.Connected)
+                        if (!accepted) {
+                            webSocket.close(1000, "bye")
+                            closed.complete(Unit)
+                        }
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
+                        val accepted = synchronized(this@OkHttpChatSocket) {
+                            !stopped && connectionToken === connection
+                        }
+                        if (!accepted) return
                         RealtimeEvents.parse(text)?.let { _events.tryEmit(it) }
                     }
 
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                        connected = false
+                        synchronized(this@OkHttpChatSocket) {
+                            if (!stopped && connectionToken === connection) connected = false
+                        }
                         webSocket.close(code, reason)
                         closed.complete(Unit)
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        connected = false
+                        synchronized(this@OkHttpChatSocket) {
+                            if (!stopped && connectionToken === connection) connected = false
+                        }
                         closed.complete(Unit)
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        connected = false
-                        val reason = t.message.orEmpty()
-                            .replace('\n', ' ')
-                            .replace('\r', ' ')
-                            .take(200)
-                        log(
-                            "WebSocket error: endpoint=${ApiConfiguration.safeEndpoint(url)} " +
-                                "error=${t.javaClass.simpleName} message=$reason",
-                        )
+                        val accepted = synchronized(this@OkHttpChatSocket) {
+                            if (!stopped && connectionToken === connection) {
+                                connected = false
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (accepted) {
+                            val reason = t.message.orEmpty()
+                                .replace('\n', ' ')
+                                .replace('\r', ' ')
+                                .take(200)
+                            log(
+                                "WebSocket error: endpoint=${ApiConfiguration.safeEndpoint(url)} " +
+                                    "error=${t.javaClass.simpleName} message=$reason",
+                            )
+                        }
                         closed.complete(Unit)
                     }
                 },
             )
-            socket = ws
-            if (stopped) {
-                ws.close(1000, "bye")
-                break
+            synchronized(this) {
+                if (connectionToken === connection) {
+                    socket = ws
+                }
+            }
+            if (stopped || connectionToken !== connection) {
+                // stop() or a network change replaced this connection.
+                ws.cancel()
             }
             closed.await()
-            if (socket === ws) socket = null
-            connected = false
+            synchronized(this) {
+                if (connectionToken === connection) {
+                    if (socket === ws) socket = null
+                    connectionToken = null
+                    connected = false
+                }
+            }
             if (!stopped) {
                 waitBeforeRetry()
             }

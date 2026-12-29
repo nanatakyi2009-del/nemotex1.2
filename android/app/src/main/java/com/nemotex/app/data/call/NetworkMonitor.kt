@@ -5,6 +5,54 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 
+/**
+ * Small pure state machine behind [NetworkMonitor]. It tracks the default
+ * network and decides when availability or the default network changed.
+ * Kept separate so delayed callbacks and rapid transitions can be unit tested.
+ */
+internal class DefaultNetworkTracker<T> {
+    data class Update(val available: Boolean, val defaultChanged: Boolean = false)
+
+    private var lastDefault: T? = null
+    private var seenDefault = false
+
+    fun start(active: T?) {
+        lastDefault = active
+        seenDefault = active != null
+    }
+
+    fun onAvailable(network: T, hasInternet: Boolean): Update {
+        val changed = hasInternet && seenDefault && lastDefault != network
+        lastDefault = network
+        if (hasInternet) seenDefault = true
+        return Update(available = hasInternet, defaultChanged = changed)
+    }
+
+    /**
+     * [active] is the system's current default network, or null. [lost] may
+     * arrive after the system already switched to the replacement network.
+     */
+    fun onLost(lost: T, active: T?, activeHasInternet: Boolean): Update {
+        val switched = active != null && active != lost
+        val activeUsable = switched && activeHasInternet
+        if (lost == lastDefault) {
+            val changed = activeUsable && seenDefault
+            lastDefault = if (switched) active else null
+            if (activeUsable) seenDefault = true
+            return Update(available = activeUsable, defaultChanged = changed)
+        }
+        // A secondary network disappeared. Availability follows the default.
+        return Update(available = activeUsable)
+    }
+
+    fun onCapabilitiesChanged(network: T, hasInternet: Boolean): Update {
+        val changed = hasInternet && seenDefault && lastDefault != network
+        lastDefault = network
+        if (hasInternet) seenDefault = true
+        return Update(available = hasInternet, defaultChanged = changed)
+    }
+}
+
 class NetworkMonitor(
     context: Context,
     private val onAvailableChanged: (Boolean) -> Unit,
@@ -14,33 +62,33 @@ class NetworkMonitor(
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var registered = false
-    private var lastDefaultNetwork: Network? = null
+    private val tracker = DefaultNetworkTracker<Network>()
 
     fun start() {
         if (registered) return
-        lastDefaultNetwork = connectivityManager.activeNetwork
+        tracker.start(connectivityManager.activeNetwork)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                val changed = lastDefaultNetwork != null && lastDefaultNetwork != network
-                lastDefaultNetwork = network
-                onAvailableChanged(true)
-                if (changed) onDefaultNetworkChanged()
+                val update = tracker.onAvailable(network, hasInternet(network))
+                apply(update)
             }
 
             override fun onLost(network: Network) {
                 // Only the default network's loss matters. A secondary network
-                // disappearing does not mean connectivity is gone.
+                // disappearing does not mean connectivity is gone. If the
+                // system already switched default networks, report the switch.
                 val active = connectivityManager.activeNetwork
-                lastDefaultNetwork = if (active != null) active else null
-                onAvailableChanged(active != null && hasInternet(active))
+                val update = tracker.onLost(
+                    lost = network,
+                    active = active,
+                    activeHasInternet = active != null && hasInternet(active),
+                )
+                apply(update)
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                val changed = lastDefaultNetwork != null && lastDefaultNetwork != network
-                lastDefaultNetwork = network
                 val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                onAvailableChanged(hasInternet)
-                if (changed) onDefaultNetworkChanged()
+                apply(tracker.onCapabilitiesChanged(network, hasInternet))
             }
         }
         callback = cb
@@ -53,6 +101,11 @@ class NetworkMonitor(
             registered = false
             callback = null
         }
+    }
+
+    private fun apply(update: DefaultNetworkTracker.Update) {
+        onAvailableChanged(update.available)
+        if (update.defaultChanged) onDefaultNetworkChanged()
     }
 
     fun stop() {

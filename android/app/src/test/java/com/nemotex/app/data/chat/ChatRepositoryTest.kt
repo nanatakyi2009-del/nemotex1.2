@@ -1104,7 +1104,7 @@ class ChatRepositoryTest {
     }
 
     @Test
-    fun foregroundSyncSkipsWhenSyncIsAlreadyRunning() = runTest {
+    fun foregroundSyncDuringRunningSyncQueuesOneRerun() = runTest {
         val repository = TestRepositoryScope()
         api.conversationList = listOf(sampleConversation(unread = 1))
         seedConfirmedMessage(seq = 10)
@@ -1116,13 +1116,63 @@ class ChatRepositoryTest {
         runCurrent()
         assertEquals(1, api.messageCalls.size)
 
+        // Two more requests arrive while the first sync is held.
         repository.syncOnForeground()
-        assertEquals(1, api.messageCalls.size)
+        repository.syncOnForeground()
+        assertEquals("Concurrent callers must not start parallel requests", 1, api.messageCalls.size)
 
         gate.complete(Unit)
         first.join()
         assertNotNull(messageDao.findByClientMessageId("c-11"))
+        assertEquals("Coalesced requests run one extra pass", 2, api.messageCalls.size)
+    }
+
+    @Test
+    fun reconnectTriggerDuringForegroundSyncFetchesLatestMessages() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation(unread = 1))
+        seedConfirmedMessage(seq = 10)
+        // The first pass gets an empty page; the queued rerun must fetch m11.
+        api.pages += MessagesPageDto(emptyList(), hasMore = false)
+        api.pages += MessagesPageDto(listOf(serverMessage("m11", 11, "peer", "Missed")), hasMore = false)
+        val gate = CompletableDeferred<Unit>()
+        api.messagesGate = gate
+
+        val foreground = launch { repository.syncOnForeground() }
+        runCurrent()
         assertEquals(1, api.messageCalls.size)
+
+        // Reconnect arrives while the foreground sync is still running.
+        repository.onSocketEvent(ChatSocketEvent.Connected)
+        gate.complete(Unit)
+        foreground.join()
+
+        assertNotNull(messageDao.findByClientMessageId("c-11"))
+        assertEquals(2, api.messageCalls.size)
+        assertEquals(listOf(10, 10), api.messageCalls.map { it.afterSeq })
+    }
+
+    @Test
+    fun cancelledSyncReleasesLockForNextSuccessfulSync() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation(unread = 1))
+        seedConfirmedMessage(seq = 10)
+        val gate = CompletableDeferred<Unit>()
+        api.messagesGate = gate
+
+        val first = launch { repository.syncOnForeground() }
+        runCurrent()
+        assertEquals(1, api.messageCalls.size)
+
+        first.cancel()
+        first.join()
+        gate.complete(Unit)
+
+        api.pages += MessagesPageDto(listOf(serverMessage("m11", 11, "peer", "Missed")), hasMore = false)
+        repository.syncOnForeground()
+
+        assertNotNull(messageDao.findByClientMessageId("c-11"))
+        assertEquals(2, api.messageCalls.size)
     }
 
     @Test
@@ -1153,6 +1203,91 @@ class ChatRepositoryTest {
         assertEquals(listOf(10, 11, 12, 13), serverMessages.mapNotNull { it.seq }.sorted())
         assertEquals(1, messageDao.rows.values.count { it.clientMessageId == "c-11" })
         assertEquals(4, serverMessages.size)
+    }
+
+    @Test
+    fun concurrentResendAndDeltaSyncKeepOneConfirmedRow() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation())
+        seedConfirmedMessage(seq = 10)
+        api.seqCounter = 10
+        api.pages += MessagesPageDto(
+            listOf(serverMessage("srv-c-1", 11, "me", "Hello", clientMessageId = "c-1")),
+            hasMore = false,
+        )
+        messageDao.upsert(
+            MessageEntity("local-1", CONVERSATION_ID, "c-1", "me", "Hello", MessageStatus.SENDING, 2L),
+        )
+        val gate = CompletableDeferred<Unit>()
+        api.sendGate = gate
+
+        val resend = launch { repository.resendQueued() }
+        runCurrent()
+        assertEquals(listOf("c-1"), api.sentRequests.map { it.clientMessageId })
+
+        // Delta sync pulls the same message (same clientMessageId) from the server.
+        repository.syncMissed()
+        val synced = messageDao.findById("local-1")!!
+        assertEquals(MessageStatus.SENT, synced.status)
+        assertEquals("srv-c-1", synced.serverId)
+
+        gate.complete(Unit)
+        resend.join()
+
+        val rows = messageDao.rows.values.filter { it.clientMessageId == "c-1" }
+        assertEquals("Must stay one local row", 1, rows.size)
+        assertEquals(MessageStatus.SENT, rows.single().status)
+        assertEquals("srv-c-1", rows.single().serverId)
+    }
+
+    @Test
+    fun confirmedSentStatusSurvivesLateDeliveryFailure() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation())
+        seedConfirmedMessage(seq = 10)
+        api.pages += MessagesPageDto(
+            listOf(serverMessage("srv-c-late", 11, "me", "Late", clientMessageId = "c-late")),
+            hasMore = false,
+        )
+        messageDao.upsert(
+            MessageEntity("local-late", CONVERSATION_ID, "c-late", "me", "Late", MessageStatus.FAILED, 2L),
+        )
+        val gate = CompletableDeferred<Unit>()
+        api.sendGate = gate
+        api.failNextSend = true
+
+        val resend = launch { repository.resendQueued() }
+        runCurrent()
+        assertEquals(listOf("c-late"), api.sentRequests.map { it.clientMessageId })
+
+        // The server already accepted the message; delta sync confirms it.
+        repository.syncMissed()
+        val confirmed = messageDao.findByClientMessageId("c-late")!!
+        assertEquals(MessageStatus.SENT, confirmed.status)
+        assertEquals("srv-c-late", confirmed.serverId)
+
+        // The late HTTP failure must not downgrade the confirmed row.
+        gate.complete(Unit)
+        resend.join()
+
+        val after = messageDao.findByClientMessageId("c-late")!!
+        assertEquals(MessageStatus.SENT, after.status)
+        assertEquals("srv-c-late", after.serverId)
+        assertEquals(1, messageDao.rows.values.count { it.clientMessageId == "c-late" })
+        assertEquals(1, api.sentRequests.size)
+    }
+
+    @Test
+    fun duplicateIncomingMessageDoesNotIncrementUnreadTwice() = runTest {
+        val repository = TestRepositoryScope()
+        conversationDao.upsert(ConversationEntity(CONVERSATION_ID, "Bob", null, 0))
+        val incoming = serverMessage("m5", 5, "peer", "Ping")
+
+        repository.onSocketEvent(ChatSocketEvent.MessageNew(CONVERSATION_ID, incoming))
+        repository.onSocketEvent(ChatSocketEvent.MessageNew(CONVERSATION_ID, incoming))
+
+        assertEquals(1, conversationDao.findById(CONVERSATION_ID)!!.unreadCount)
+        assertEquals(1, messageDao.rows.values.count { it.clientMessageId == "c-5" })
     }
 
     private suspend fun seedConfirmedMessage(seq: Int) {

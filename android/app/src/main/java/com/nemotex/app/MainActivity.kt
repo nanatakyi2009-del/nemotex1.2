@@ -21,7 +21,6 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val notificationTarget = PendingNotificationTarget()
-    private var hasBeenStarted = false
     private val mainViewModel: MainViewModel by viewModels {
         MainViewModel.factory((application as NemotexApplication).container.callRepository)
     }
@@ -62,14 +61,19 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val container = (application as NemotexApplication).container
-        if (hasBeenStarted) {
-            // Returning from the background: pull messages missed while the
-            // socket may have looked open but was not receiving.
+        if (container.onActivityStarted()) {
+            // First start or return from the background (also after Activity
+            // recreation): pull messages missed while the socket may have
+            // looked open but was not receiving.
             lifecycleScope.launch {
                 container.chatRepository.syncOnForeground()
             }
         }
-        hasBeenStarted = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (application as NemotexApplication).container.onActivityStopped()
     }
 
     override fun onNewIntent(intent: Intent) {
