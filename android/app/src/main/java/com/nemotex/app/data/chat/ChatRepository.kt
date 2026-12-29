@@ -26,6 +26,7 @@ import com.nemotex.app.data.remote.SendMessageRequest
 import com.nemotex.app.data.remote.UpdateConversationRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -48,11 +49,14 @@ class ChatRepository(
     private val socket: ChatSocket,
     private val scope: CoroutineScope,
     private val nearby: NearbyChatRepository? = null,
+    /** Runs the block atomically when backed by Room. Tests can supply a lock. */
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> block() },
 ) {
     private var started = false
     private val sendLock = Mutex()
-    private val syncLock = Mutex()
     private val syncRerunRequested = AtomicBoolean(false)
+    private val syncOwnerLock = Any()
+    private var syncJob: Job? = null
 
     fun start() {
         if (started) return
@@ -93,15 +97,23 @@ class ChatRepository(
 
     suspend fun clearLocal() {
         // Nearby chats are local only and stay on the device after sign-out.
-        conversations.deleteAllServer()
-        messages.clearServerMessages()
+        runInTransaction {
+            conversations.deleteAllServer()
+            messages.clearServerMessages()
+        }
     }
 
     suspend fun refreshConversations() {
         val remote = tokens.withToken { token -> api.conversations(token) }
         val entities = remote.map { it.toEntity() }
-        entities.forEach { conversations.upsert(it) }
-        if (entities.isEmpty()) conversations.deleteAllServer() else conversations.deleteServerNotIn(entities.map { it.id })
+        runInTransaction {
+            entities.forEach { conversations.upsert(it) }
+            if (entities.isEmpty()) {
+                conversations.deleteAllServer()
+            } else {
+                conversations.deleteServerNotIn(entities.map { it.id })
+            }
+        }
     }
 
     /** Reloads one conversation from the server. Removes it when access is gone. */
@@ -109,7 +121,7 @@ class ChatRepository(
         if (isNearbyConversation(conversationId)) return
         try {
             val dto = tokens.withToken { token -> api.conversation(token, conversationId) }
-            conversations.upsert(dto.toEntity())
+            runInTransaction { conversations.upsert(dto.toEntity()) }
         } catch (error: ApiException) {
             if (error.statusCode == 404) removeLocalConversation(conversationId) else throw error
         }
@@ -150,9 +162,11 @@ class ChatRepository(
             api.messages(token, conversationId, beforeSeq = null, afterSeq = null, limit = PAGE_SIZE)
         }
         val myId = tokens.currentUserId()
-        val peerRead = conversations.findById(conversationId)?.peerLastReadSeq
-        messages.deleteSynced(conversationId)
-        page.messages.forEach { dto -> storeRemote(dto, myId, peerRead) }
+        runInTransaction {
+            val peerRead = conversations.findById(conversationId)?.peerLastReadSeq
+            messages.deleteSynced(conversationId)
+            page.messages.forEach { dto -> storeRemote(dto, myId, peerRead) }
+        }
     }
 
     /** Loads one older history page. Returns true when more pages may exist. */
@@ -163,8 +177,10 @@ class ChatRepository(
             api.messages(token, conversationId, beforeSeq = minSeq, afterSeq = null, limit = PAGE_SIZE)
         }
         val myId = tokens.currentUserId()
-        val peerRead = conversations.findById(conversationId)?.peerLastReadSeq
-        page.messages.forEach { dto -> storeRemote(dto, myId, peerRead) }
+        runInTransaction {
+            val peerRead = conversations.findById(conversationId)?.peerLastReadSeq
+            page.messages.forEach { dto -> storeRemote(dto, myId, peerRead) }
+        }
         return page.hasMore
     }
 
@@ -191,23 +207,52 @@ class ChatRepository(
     }
 
     /**
-     * Single-flight sync. Concurrent triggers never start parallel syncs and
-     * never get lost: they set a rerun flag that the owner drains.
+     * Single-flight sync owned by the repository scope, not by one caller.
+     * A cancellation of the first caller stops only its wait. The shared job
+     * still drains every queued rerun, and later callers reuse that job.
      */
     private suspend fun syncAndRefresh() {
         syncRerunRequested.set(true)
-        while (true) {
-            if (!syncLock.tryLock()) return
-            try {
-                while (syncRerunRequested.getAndSet(false)) {
-                    ignoreFailure { syncMissed() }
-                    ignoreFailure { refreshConversations() }
+        val job = synchronized(syncOwnerLock) {
+            val active = syncJob
+            if (active != null && active.isActive) {
+                null
+            } else {
+                val created = scope.launch(start = CoroutineStart.LAZY) { drainSyncRequests() }
+                syncJob = created
+                created.invokeOnCompletion {
+                    synchronized(syncOwnerLock) {
+                        if (syncJob === created) syncJob = null
+                    }
                 }
-            } finally {
-                syncLock.unlock()
+                // Start under the lock so another caller cannot see a new, non-active job.
+                created.start()
+                created
             }
-            // A caller may have set the flag and lost tryLock right before unlock.
-            if (!syncRerunRequested.get()) return
+        }
+        if (job != null) {
+            // join() propagates cancellation of this caller. The shared job stays alive.
+            job.join()
+        }
+    }
+
+    private suspend fun drainSyncRequests() {
+        while (true) {
+            if (!syncRerunRequested.getAndSet(false)) {
+                val hasPendingRequest = synchronized(syncOwnerLock) {
+                    if (syncRerunRequested.get()) {
+                        true
+                    } else {
+                        // Clear ownership before returning so a new caller starts a job.
+                        syncJob = null
+                        false
+                    }
+                }
+                if (!hasPendingRequest) return
+                continue
+            }
+            ignoreFailure { syncMissed() }
+            ignoreFailure { refreshConversations() }
         }
     }
 
@@ -234,8 +279,10 @@ class ChatRepository(
                     limit = PAGE_SIZE,
                 )
             }
-            val peerRead = conversations.findById(checkpoint.conversationId)?.peerLastReadSeq
-            page.messages.forEach { dto -> storeRemote(dto, myId, peerRead) }
+            runInTransaction {
+                val peerRead = conversations.findById(checkpoint.conversationId)?.peerLastReadSeq
+                page.messages.forEach { dto -> storeRemote(dto, myId, peerRead) }
+            }
             val lastSeq = page.messages.lastOrNull()?.seq ?: break
             if (!page.hasMore || lastSeq <= afterSeq) break
             afterSeq = lastSeq
@@ -332,12 +379,9 @@ class ChatRepository(
             // Cancellation must propagate; resendQueued will pick up the row later.
             throw error
         } catch (error: Exception) {
-            // Delta sync or the socket echo may already have confirmed the row
-            // from the server. Never downgrade a confirmed message to FAILED.
-            val current = messages.findById(local.id)
-            if (current != null && current.serverId == null && MessageStateMachine.isQueued(current.status)) {
-                messages.updateStatus(local.id, MessageStatus.FAILED, null, null)
-            }
+            // The condition and the update are one SQL statement. A concurrent
+            // confirmation cannot be overwritten by a late failure.
+            messages.markFailedIfUnconfirmed(local.id, null)
             throw error
         }
     }
@@ -386,13 +430,15 @@ class ChatRepository(
         val conversation = conversations.findById(conversationId) ?: return
         if (conversation.unreadCount == 0) return
         if (isNearbyConversation(conversationId)) {
-            conversations.upsert(conversation.copy(unreadCount = 0))
+            runInTransaction { conversations.upsert(conversation.copy(unreadCount = 0)) }
             return
         }
         val upToSeq = messages.maxSeq(conversationId) ?: return
         tokens.withToken { token -> api.markRead(token, conversationId, upToSeq) }
-        val latest = conversations.findById(conversationId) ?: conversation
-        conversations.upsert(latest.copy(unreadCount = 0))
+        runInTransaction {
+            val latest = conversations.findById(conversationId) ?: conversation
+            conversations.upsert(latest.copy(unreadCount = 0))
+        }
     }
 
     /** Edits an own message and stores the server copy. */
@@ -498,12 +544,12 @@ class ChatRepository(
                     launch { ignoreFailure { resendQueued() } }
                 }
             }
-            is ChatSocketEvent.MessageNew -> {
+            is ChatSocketEvent.MessageNew -> runInTransaction {
                 val myId = tokens.currentUserId()
                 val incoming = event.message
                 val conversation = conversations.findById(event.conversationId)
-                // A duplicate event (for example from a socket during a switch)
-                // updates the stored row but must not count as unread twice.
+                // Duplicate detection, message storage and the unread increment
+                // are one atomic step, so concurrent events cannot lose updates.
                 val alreadyStored = messages.findByClientMessageId(incoming.clientMessageId) != null
                 storeRemote(incoming, myId, conversation?.peerLastReadSeq)
                 if (conversation != null) {
@@ -518,18 +564,21 @@ class ChatRepository(
                     )
                 }
             }
-            is ChatSocketEvent.MessageRead -> {
-                val myId = tokens.currentUserId() ?: return
-                if (event.userId == myId) return
-                val conversation = conversations.findById(event.conversationId) ?: return
-                val highest = maxOf(conversation.peerLastReadSeq ?: 0, event.upToSeq)
-                conversations.upsert(conversation.copy(peerLastReadSeq = highest))
-                messages.markOwnRead(event.conversationId, myId, event.upToSeq)
+            is ChatSocketEvent.MessageRead -> runInTransaction {
+                val myId = tokens.currentUserId()
+                if (myId != null && event.userId != myId) {
+                    val conversation = conversations.findById(event.conversationId)
+                    if (conversation != null) {
+                        val highest = maxOf(conversation.peerLastReadSeq ?: 0, event.upToSeq)
+                        conversations.upsert(conversation.copy(peerLastReadSeq = highest))
+                        messages.markOwnRead(event.conversationId, myId, event.upToSeq)
+                    }
+                }
             }
             is ChatSocketEvent.ConversationUpdated -> {
                 runCatching { refreshConversation(event.conversationId) }
             }
-            is ChatSocketEvent.MessageUpdated -> {
+            is ChatSocketEvent.MessageUpdated -> runInTransaction {
                 val myId = tokens.currentUserId()
                 val conversation = conversations.findById(event.conversationId)
                 storeRemote(event.message, myId, conversation?.peerLastReadSeq)
@@ -567,22 +616,26 @@ class ChatRepository(
     }
 
     private suspend fun confirm(local: MessageEntity, sent: MessageDto) {
-        val existing = messages.findByClientMessageId(local.clientMessageId) ?: local
-        val conversation = conversations.findById(local.conversationId)
-        val status = confirmedStatus(sent, tokens.currentUserId(), conversation?.peerLastReadSeq, existing.status)
-        messages.upsert(
-            existing.copy(
-                serverId = sent.id,
-                seq = sent.seq,
-                body = sent.body,
-                status = status,
-            ).withRemoteMetadata(sent),
-        )
+        runInTransaction {
+            val existing = messages.findByClientMessageId(local.clientMessageId) ?: local
+            val conversation = conversations.findById(local.conversationId)
+            val status = confirmedStatus(sent, tokens.currentUserId(), conversation?.peerLastReadSeq, existing.status)
+            messages.upsert(
+                existing.copy(
+                    serverId = sent.id,
+                    seq = sent.seq,
+                    body = sent.body,
+                    status = status,
+                ).withRemoteMetadata(sent),
+            )
+        }
     }
 
     private suspend fun removeLocalConversation(conversationId: String) {
-        conversations.delete(conversationId)
-        messages.deleteByConversation(conversationId)
+        runInTransaction {
+            conversations.delete(conversationId)
+            messages.deleteByConversation(conversationId)
+        }
     }
 
     private suspend fun touchConversation(conversationId: String, body: String, at: Long) {

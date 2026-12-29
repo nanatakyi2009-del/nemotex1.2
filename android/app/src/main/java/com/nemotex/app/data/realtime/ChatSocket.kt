@@ -195,6 +195,7 @@ class OkHttpChatSocket(
     private val log: (String) -> Unit = { message -> Log.w("NEMOTEX-NET", message) },
     private val initialReconnectDelayMs: Long = INITIAL_RECONNECT_DELAY_MS,
     private val maxReconnectDelayMs: Long = MAX_RECONNECT_DELAY_MS,
+    private val parseEvent: (String) -> ChatSocketEvent? = RealtimeEvents::parse,
 ) : ChatSocket {
     private val _events = MutableSharedFlow<ChatSocketEvent>(extraBufferCapacity = 64)
     override val events: SharedFlow<ChatSocketEvent> = _events.asSharedFlow()
@@ -270,6 +271,88 @@ class OkHttpChatSocket(
         }
     }
 
+    /** Access for deterministic callback tests. Production always uses loop's token. */
+    internal fun currentConnectionToken(): Any? = connectionToken
+
+    /** Connection callbacks share one ownership gate with stop and network changes. */
+    internal fun createListener(connection: Any, closed: CompletableDeferred<Unit>): WebSocketListener =
+        object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val accepted = synchronized(this@OkHttpChatSocket) {
+                    if (stopped || connectionToken !== connection) {
+                        false
+                    } else {
+                        socket = webSocket
+                        connected = true
+                        reconnectAttempt = 0
+                        drainReconnectSignals()
+                        _events.tryEmit(ChatSocketEvent.Connected)
+                        true
+                    }
+                }
+                if (!accepted) {
+                    // A replaced connection can wake its loop. A stopped socket is ignored.
+                    synchronized(this@OkHttpChatSocket) {
+                        if (!stopped) closed.complete(Unit)
+                    }
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val event = parseEvent(text) ?: return
+                synchronized(this@OkHttpChatSocket) {
+                    if (stopped || connectionToken !== connection) return
+                    _events.tryEmit(event)
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                val accepted = synchronized(this@OkHttpChatSocket) {
+                    if (stopped || connectionToken !== connection) {
+                        false
+                    } else {
+                        connected = false
+                        true
+                    }
+                }
+                if (accepted) webSocket.close(code, reason)
+                synchronized(this@OkHttpChatSocket) {
+                    if (!stopped) closed.complete(Unit)
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                synchronized(this@OkHttpChatSocket) {
+                    if (!stopped && connectionToken === connection) connected = false
+                    if (!stopped) closed.complete(Unit)
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val accepted = synchronized(this@OkHttpChatSocket) {
+                    if (stopped || connectionToken !== connection) {
+                        false
+                    } else {
+                        connected = false
+                        true
+                    }
+                }
+                if (accepted) {
+                    val reason = t.message.orEmpty()
+                        .replace('\n', ' ')
+                        .replace('\r', ' ')
+                        .take(200)
+                    log(
+                        "WebSocket error: endpoint=${ApiConfiguration.safeEndpoint(url)} " +
+                            "error=${t.javaClass.simpleName} message=$reason",
+                    )
+                }
+                synchronized(this@OkHttpChatSocket) {
+                    if (!stopped) closed.complete(Unit)
+                }
+            }
+        }
+
     private suspend fun loop() {
         while (!stopped && currentCoroutineContext().isActive) {
             val token = tokens.freshToken()
@@ -284,74 +367,7 @@ class OkHttpChatSocket(
                 .url(url)
                 .header("Authorization", "Bearer $token")
                 .build()
-            val ws = http.newWebSocket(
-                request,
-                object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        val accepted = synchronized(this@OkHttpChatSocket) {
-                            if (stopped || connectionToken !== connection) {
-                                false
-                            } else {
-                                socket = webSocket
-                                connected = true
-                                reconnectAttempt = 0
-                                drainReconnectSignals()
-                                _events.tryEmit(ChatSocketEvent.Connected)
-                                true
-                            }
-                        }
-                        if (!accepted) {
-                            webSocket.close(1000, "bye")
-                            closed.complete(Unit)
-                        }
-                    }
-
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        val accepted = synchronized(this@OkHttpChatSocket) {
-                            !stopped && connectionToken === connection
-                        }
-                        if (!accepted) return
-                        RealtimeEvents.parse(text)?.let { _events.tryEmit(it) }
-                    }
-
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                        synchronized(this@OkHttpChatSocket) {
-                            if (!stopped && connectionToken === connection) connected = false
-                        }
-                        webSocket.close(code, reason)
-                        closed.complete(Unit)
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        synchronized(this@OkHttpChatSocket) {
-                            if (!stopped && connectionToken === connection) connected = false
-                        }
-                        closed.complete(Unit)
-                    }
-
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        val accepted = synchronized(this@OkHttpChatSocket) {
-                            if (!stopped && connectionToken === connection) {
-                                connected = false
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        if (accepted) {
-                            val reason = t.message.orEmpty()
-                                .replace('\n', ' ')
-                                .replace('\r', ' ')
-                                .take(200)
-                            log(
-                                "WebSocket error: endpoint=${ApiConfiguration.safeEndpoint(url)} " +
-                                    "error=${t.javaClass.simpleName} message=$reason",
-                            )
-                        }
-                        closed.complete(Unit)
-                    }
-                },
-            )
+            val ws = http.newWebSocket(request, createListener(connection, closed))
             synchronized(this) {
                 if (connectionToken === connection) {
                     socket = ws

@@ -42,6 +42,7 @@ import com.nemotex.app.push.ConversationVisibility
 import com.nemotex.app.push.FirebasePush
 import com.nemotex.app.push.PushRegistrar
 import com.nemotex.app.push.SharedPreferencesPushTokenStore
+import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -114,6 +115,7 @@ class AppContainer(context: Context) {
         socket = chatSocket,
         scope = appScope,
         nearby = nearbyChatRepository,
+        runInTransaction = { block -> database.withTransaction { block() } },
     )
     val callRepository = CallRepository(
         api = callApi,

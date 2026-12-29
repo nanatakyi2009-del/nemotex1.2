@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,9 +17,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -71,15 +75,34 @@ class ChatSocketTest {
     private fun newSocket(
         initialDelayMs: Long = 5_000L,
         maxDelayMs: Long = 30_000L,
+        log: (String) -> Unit = {},
+        parseEvent: (String) -> ChatSocketEvent? = RealtimeEvents::parse,
     ): OkHttpChatSocket = OkHttpChatSocket(
         url = server.url("/v1/ws").toString(),
         http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build(),
         tokens = TestSessionProvider(),
         scope = scope,
-        log = {},
+        log = log,
         initialReconnectDelayMs = initialDelayMs,
         maxReconnectDelayMs = maxDelayMs,
+        parseEvent = parseEvent,
     )
+
+    private class FakeWebSocket(private val request: Request) : WebSocket {
+        var closes = 0
+        var cancels = 0
+        override fun request(): Request = request
+        override fun queueSize(): Long = 0L
+        override fun send(text: String): Boolean = true
+        override fun send(bytes: ByteString): Boolean = true
+        override fun close(code: Int, reason: String?): Boolean {
+            closes += 1
+            return true
+        }
+        override fun cancel() {
+            cancels += 1
+        }
+    }
 
     private fun collectConnected(socket: ChatSocket): Channel<Unit> {
         val connected = Channel<Unit>(Channel.UNLIMITED)
@@ -309,45 +332,111 @@ class ChatSocketTest {
     }
 
     @Test
-    fun replacedSocketCannotDeliverStaleEvents() = runBlocking {
-        val serverSockets = Channel<WebSocket>(2)
-        repeat(2) {
-            server.enqueue(webSocketResponse { ws -> serverSockets.trySend(ws) })
-        }
-        val socket = newSocket()
-        val connected = collectConnected(socket)
-        val messages = Channel<String>(Channel.UNLIMITED)
+    fun staleCallbacksAfterReplacementHaveNoEffect() = runBlocking {
+        repeat(2) { server.enqueue(webSocketResponse()) }
+        val logs = mutableListOf<String>()
+        val socket = newSocket(log = { logs += it })
+        val events = Channel<ChatSocketEvent>(Channel.UNLIMITED)
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            socket.events.collect { event ->
-                if (event is ChatSocketEvent.MessageNew) messages.trySend(event.message.id)
-            }
+            socket.events.collect { events.trySend(it) }
         }
         socket.start()
 
-        withTimeout(2_500) { connected.receive() }
-        val oldServerSocket = withTimeout(2_500) { serverSockets.receive() }
+        assertEquals(ChatSocketEvent.Connected, withTimeout(2_500) { events.receive() })
         assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        val oldToken = socket.currentConnectionToken()
+        assertNotNull(oldToken)
+        val staleClosed = CompletableDeferred<Unit>()
+        val staleListener = socket.createListener(oldToken!!, staleClosed)
 
         socket.onNetworkChanged(available = true, networkChanged = true)
-        withTimeout(2_500) { connected.receive() }
-        val newServerSocket = withTimeout(2_500) { serverSockets.receive() }
+        assertEquals(ChatSocketEvent.Connected, withTimeout(2_500) { events.receive() })
         assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
 
-        // The old socket is stale: even if a frame is accepted for sending,
-        // the client must ignore it after replacement.
+        val fakeRequest = Request.Builder().url(server.url("/v1/ws")).build()
+        val fakeSocket = FakeWebSocket(fakeRequest)
+        val fakeResponse = Response.Builder()
+            .request(fakeRequest)
+            .protocol(Protocol.HTTP_1_1)
+            .code(101)
+            .message("Switching Protocols")
+            .build()
         val staleFrame =
             """{"type":"message.new","conversationId":"conv-1","message":{"id":"stale","seq":1,"conversationId":"conv-1","senderId":"peer","clientMessageId":"c-stale","body":"Stale","createdAt":"2026-12-22T09:30:00.000Z"}}"""
-        val newFrame =
-            """{"type":"message.new","conversationId":"conv-1","message":{"id":"fresh","seq":2,"conversationId":"conv-1","senderId":"peer","clientMessageId":"c-fresh","body":"Fresh","createdAt":"2026-12-22T09:30:00.000Z"}}"""
-        runCatching { oldServerSocket.send(staleFrame) }
-        newServerSocket.send(newFrame)
 
-        val firstEvent = withTimeout(2_500) { messages.receive() }
-        assertEquals("fresh", firstEvent)
-        delay(250)
-        assertFalse("Old socket must not deliver events", messages.tryReceive().isSuccess)
-        assertEquals(2, server.requestCount)
+        staleListener.onOpen(fakeSocket, fakeResponse)
+        staleListener.onMessage(fakeSocket, staleFrame)
+        staleListener.onClosing(fakeSocket, 1000, "bye")
+        staleListener.onClosed(fakeSocket, 1000, "bye")
+        staleListener.onFailure(fakeSocket, RuntimeException("stale"), null)
+
+        assertTrue("A replaced connection may wake its old loop", staleClosed.isCompleted)
+        assertEquals("Stale onClosing must not close a socket", 0, fakeSocket.closes)
+        assertEquals(0, fakeSocket.cancels)
+        assertTrue("Stale onFailure must not log", logs.isEmpty())
+        assertFalse("Stale onOpen/onMessage must not emit", events.tryReceive().isSuccess)
         socket.stop()
+    }
+
+    @Test
+    fun stopDuringMessageParsePreventsStaleEmission() = runBlocking {
+        val parseEntered = CountDownLatch(1)
+        val allowParseReturn = CountDownLatch(1)
+        val workerDone = CountDownLatch(1)
+        val logs = mutableListOf<String>()
+        val parsedMessage = RealtimeEvents.parse(
+            """{"type":"message.new","conversationId":"conv-1","message":{"id":"stale","seq":1,"conversationId":"conv-1","senderId":"peer","clientMessageId":"c-stale","body":"Stale","createdAt":"2026-12-22T09:30:00.000Z"}}""",
+        )!!
+        server.enqueue(webSocketResponse())
+        val socket = newSocket(
+            log = { logs += it },
+            parseEvent = {
+                parseEntered.countDown()
+                allowParseReturn.await()
+                parsedMessage
+            },
+        )
+        val events = Channel<ChatSocketEvent>(Channel.UNLIMITED)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            socket.events.collect { events.trySend(it) }
+        }
+        socket.start()
+        assertEquals(ChatSocketEvent.Connected, withTimeout(2_500) { events.receive() })
+        assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        val token = socket.currentConnectionToken()
+        assertNotNull(token)
+        val listener = socket.createListener(token!!, CompletableDeferred())
+        val fakeRequest = Request.Builder().url(server.url("/v1/ws")).build()
+        val fakeSocket = FakeWebSocket(fakeRequest)
+
+        // The callback parses the frame, then pauses before the ownership check.
+        scope.launch(Dispatchers.Default) {
+            try {
+                listener.onMessage(fakeSocket, "{}")
+            } finally {
+                workerDone.countDown()
+            }
+        }
+        assertTrue("onMessage must reach the parse step", parseEntered.await(3, TimeUnit.SECONDS))
+        socket.stop()
+        allowParseReturn.countDown()
+        assertTrue("onMessage must finish after parsing is released", workerDone.await(3, TimeUnit.SECONDS))
+
+        assertFalse("Stale frame must not be emitted after stop", events.tryReceive().isSuccess)
+        val fakeResponse = Response.Builder()
+            .request(fakeRequest)
+            .protocol(Protocol.HTTP_1_1)
+            .code(101)
+            .message("Switching Protocols")
+            .build()
+        listener.onOpen(fakeSocket, fakeResponse)
+        listener.onMessage(fakeSocket, "{}")
+        listener.onClosing(fakeSocket, 1000, "bye")
+        listener.onClosed(fakeSocket, 1000, "bye")
+        listener.onFailure(fakeSocket, RuntimeException("stale"), null)
+        assertEquals("Stopped socket must ignore onClosing", 0, fakeSocket.closes)
+        assertTrue("Stopped socket must ignore onFailure", logs.isEmpty())
+        assertFalse("Stopped socket must not emit", events.tryReceive().isSuccess)
     }
 
     @Test

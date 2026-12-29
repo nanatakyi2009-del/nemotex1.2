@@ -6,6 +6,16 @@ import android.net.Network
 import android.net.NetworkCapabilities
 
 /**
+ * Reconnect decisions require a system-validated internet connection.
+ * INTERNET alone can exist on a captive portal or other unusable network.
+ */
+internal fun networkCapabilitiesAllowReconnect(capabilities: NetworkCapabilities?): Boolean {
+    if (capabilities == null) return false
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
+
+/**
  * Small pure state machine behind [NetworkMonitor]. It tracks the default
  * network and decides when availability or the default network changed.
  * Kept separate so delayed callbacks and rapid transitions can be unit tested.
@@ -87,8 +97,7 @@ class NetworkMonitor(
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                apply(tracker.onCapabilitiesChanged(network, hasInternet))
+                apply(tracker.onCapabilitiesChanged(network, networkCapabilitiesAllowReconnect(networkCapabilities)))
             }
         }
         callback = cb
@@ -119,8 +128,6 @@ class NetworkMonitor(
         registered = false
     }
 
-    private fun hasInternet(network: Network): Boolean {
-        val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
+    private fun hasInternet(network: Network): Boolean =
+        networkCapabilitiesAllowReconnect(connectivityManager.getNetworkCapabilities(network))
 }

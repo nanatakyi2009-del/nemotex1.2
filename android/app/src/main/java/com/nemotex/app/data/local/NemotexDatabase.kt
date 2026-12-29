@@ -77,6 +77,13 @@ interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(message: MessageEntity)
 
+    /** Marks a queued row FAILED only while no server confirmation exists. */
+    @Query(
+        "UPDATE messages SET status = 'FAILED', errorCode = :errorCode " +
+            "WHERE id = :id AND serverId IS NULL AND status IN ('PENDING', 'SENDING')",
+    )
+    suspend fun markFailedIfUnconfirmed(id: String, errorCode: String?): Int
+
     @Query("UPDATE messages SET status = :status, serverId = COALESCE(:serverId, serverId), errorCode = :errorCode WHERE id = :id")
     suspend fun updateStatus(id: String, status: MessageStatus, serverId: String?, errorCode: String?)
 

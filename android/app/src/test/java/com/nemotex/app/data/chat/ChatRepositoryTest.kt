@@ -7,6 +7,7 @@ import com.nemotex.app.data.local.ConversationDao
 import com.nemotex.app.data.local.ConversationEntity
 import com.nemotex.app.data.local.MessageDao
 import com.nemotex.app.data.local.MessageEntity
+import com.nemotex.app.data.local.MessageStateMachine
 import com.nemotex.app.data.local.MessageStatus
 import com.nemotex.app.data.nearby.NearbyChatRepository
 import com.nemotex.app.data.nearby.NearbyEvent
@@ -28,6 +29,7 @@ import com.nemotex.app.data.remote.ReadResultDto
 import com.nemotex.app.data.remote.SendMessageRequest
 import com.nemotex.app.data.remote.UpdateConversationRequest
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,8 +38,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -48,6 +53,7 @@ import org.junit.Test
 
 private class FakeConversationDao : ConversationDao {
     val rows = LinkedHashMap<String, ConversationEntity>()
+    var yieldOnUpsert = false
     private val flow = MutableStateFlow<List<ConversationEntity>>(emptyList())
 
     private fun publish() {
@@ -58,6 +64,7 @@ private class FakeConversationDao : ConversationDao {
     override fun observeById(id: String): Flow<ConversationEntity?> = flow.map { it.firstOrNull { c -> c.id == id } }
     override suspend fun findById(id: String): ConversationEntity? = rows[id]
     override suspend fun upsert(conversation: ConversationEntity) {
+        if (yieldOnUpsert) yield()
         rows[conversation.id] = conversation
         publish()
     }
@@ -80,6 +87,8 @@ private class FakeConversationDao : ConversationDao {
 
 private class FakeMessageDao : MessageDao {
     val rows = LinkedHashMap<String, MessageEntity>()
+    var yieldOnClientLookup = false
+    var beforeMarkFailed: (suspend () -> Unit)? = null
     private val flow = MutableStateFlow<List<MessageEntity>>(emptyList())
 
     private fun publish() {
@@ -96,8 +105,11 @@ private class FakeMessageDao : MessageDao {
     override suspend fun queuedForSync(): List<MessageEntity> =
         rows.values.filter { it.status in setOf(MessageStatus.PENDING, MessageStatus.SENDING, MessageStatus.FAILED) }
 
-    override suspend fun findByClientMessageId(clientMessageId: String): MessageEntity? =
-        rows.values.firstOrNull { it.clientMessageId == clientMessageId }
+    override suspend fun findByClientMessageId(clientMessageId: String): MessageEntity? {
+        val found = rows.values.firstOrNull { it.clientMessageId == clientMessageId }
+        if (yieldOnClientLookup) yield()
+        return found
+    }
 
     override suspend fun findById(id: String): MessageEntity? = rows[id]
 
@@ -126,6 +138,16 @@ private class FakeMessageDao : MessageDao {
             errorCode = errorCode,
         )
         publish()
+    }
+
+    override suspend fun markFailedIfUnconfirmed(id: String, errorCode: String?): Int {
+        beforeMarkFailed?.invoke()
+        val current = rows[id] ?: return 0
+        if (current.serverId != null || !MessageStateMachine.isQueued(current.status)) return 0
+        if (current.status == MessageStatus.FAILED) return 0
+        rows[id] = current.copy(status = MessageStatus.FAILED, errorCode = errorCode)
+        publish()
+        return 1
     }
 
     override suspend fun markOwnRead(conversationId: String, senderId: String, upToSeq: Int) {
@@ -182,6 +204,7 @@ private class FakeChatApi : ChatApi {
     var messagesError: ApiException? = null
     val sentRequests = mutableListOf<SendMessageRequest>()
     val messageCalls = mutableListOf<MessageCall>()
+    val messageCallsCompleted = Channel<MessageCall>(Channel.UNLIMITED)
     val readCalls = mutableListOf<Pair<String, Int>>()
     val uploadedFiles = mutableListOf<PickedUpload>()
     val updateRequests = mutableListOf<UpdateConversationRequest>()
@@ -299,10 +322,13 @@ private class FakeChatApi : ChatApi {
         afterSeq: Int?,
         limit: Int,
     ): MessagesPageDto {
-        messageCalls += MessageCall(conversationId, beforeSeq, afterSeq, limit)
+        val call = MessageCall(conversationId, beforeSeq, afterSeq, limit)
+        messageCalls += call
         messagesGate?.await()
         messagesError?.let { throw it }
-        return pages.removeFirstOrNull() ?: MessagesPageDto(emptyList(), hasMore = false)
+        val page = pages.removeFirstOrNull() ?: MessagesPageDto(emptyList(), hasMore = false)
+        messageCallsCompleted.trySend(call)
+        return page
     }
 
     override suspend fun sendMessage(
@@ -468,6 +494,10 @@ class ChatRepositoryTest {
     private val messageDao = FakeMessageDao()
     private val tokens = FakeSessionProvider()
     private val socket = FakeChatSocket()
+    private val transactionMutex = Mutex()
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block ->
+        transactionMutex.withLock { block() }
+    }
 
     private fun TestRepositoryScope(): ChatRepository = ChatRepository(
         api = api,
@@ -476,6 +506,7 @@ class ChatRepositoryTest {
         tokens = tokens,
         socket = socket,
         scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+        runInTransaction = runInTransaction,
     )
 
     @Test
@@ -508,6 +539,7 @@ class ChatRepositoryTest {
             socket = socket,
             scope = scope,
             nearby = nearby,
+            runInTransaction = runInTransaction,
         )
 
         repository.sendMessage(nearbyConversationId, "  Hello nearby  ")
@@ -1288,6 +1320,159 @@ class ChatRepositoryTest {
 
         assertEquals(1, conversationDao.findById(CONVERSATION_ID)!!.unreadCount)
         assertEquals(1, messageDao.rows.values.count { it.clientMessageId == "c-5" })
+    }
+
+    @Test
+    fun lateFailureCannotOverwriteConfirmationCommittedBeforeConditionalUpdate() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation())
+        seedConfirmedMessage(seq = 10)
+        api.pages += MessagesPageDto(
+            listOf(serverMessage("srv-c-late", 11, "me", "Late", clientMessageId = "c-late")),
+            hasMore = false,
+        )
+        messageDao.upsert(
+            MessageEntity("local-late", CONVERSATION_ID, "c-late", "me", "Late", MessageStatus.FAILED, 2L),
+        )
+        val sendGate = CompletableDeferred<Unit>()
+        val failureUpdateStarted = CompletableDeferred<Unit>()
+        val allowFailureUpdate = CompletableDeferred<Unit>()
+        api.sendGate = sendGate
+        api.failNextSend = true
+        messageDao.beforeMarkFailed = {
+            failureUpdateStarted.complete(Unit)
+            allowFailureUpdate.await()
+        }
+
+        val resend = launch { repository.resendQueued() }
+        runCurrent()
+        assertEquals(listOf("c-late"), api.sentRequests.map { it.clientMessageId })
+
+        // Trigger the late HTTP failure. The failure path pauses before its DB update.
+        sendGate.complete(Unit)
+        runCurrent()
+        assertTrue(failureUpdateStarted.isCompleted)
+
+        // Confirmation commits while the failure update is paused.
+        repository.syncMissed()
+        val confirmed = messageDao.findByClientMessageId("c-late")!!
+        assertEquals(MessageStatus.SENT, confirmed.status)
+        assertEquals("srv-c-late", confirmed.serverId)
+
+        allowFailureUpdate.complete(Unit)
+        resend.join()
+
+        val after = messageDao.findByClientMessageId("c-late")!!
+        assertEquals(MessageStatus.SENT, after.status)
+        assertEquals("srv-c-late", after.serverId)
+        assertEquals(1, messageDao.rows.values.count { it.clientMessageId == "c-late" })
+    }
+
+    @Test
+    fun concurrentIncomingMessagesKeepBothUnreadIncrements() = runTest {
+        val repository = TestRepositoryScope()
+        conversationDao.upsert(ConversationEntity(CONVERSATION_ID, "Bob", null, 0))
+        conversationDao.yieldOnUpsert = true
+        val first = serverMessage("m1", 1, "peer", "One", clientMessageId = "c-1")
+        val second = serverMessage("m2", 2, "peer", "Two", clientMessageId = "c-2")
+
+        val firstJob = launch {
+            repository.onSocketEvent(ChatSocketEvent.MessageNew(CONVERSATION_ID, first))
+        }
+        val secondJob = launch {
+            repository.onSocketEvent(ChatSocketEvent.MessageNew(CONVERSATION_ID, second))
+        }
+        runCurrent()
+        firstJob.join()
+        secondJob.join()
+
+        assertEquals(2, conversationDao.findById(CONVERSATION_ID)!!.unreadCount)
+        assertNotNull(messageDao.findByClientMessageId("c-1"))
+        assertNotNull(messageDao.findByClientMessageId("c-2"))
+    }
+
+    @Test
+    fun concurrentDuplicateIncomingMessagesIncrementUnreadOnce() = runTest {
+        val repository = TestRepositoryScope()
+        conversationDao.upsert(ConversationEntity(CONVERSATION_ID, "Bob", null, 0))
+        conversationDao.yieldOnUpsert = true
+        messageDao.yieldOnClientLookup = true
+        val incoming = serverMessage("m5", 5, "peer", "Ping")
+
+        val firstJob = launch {
+            repository.onSocketEvent(ChatSocketEvent.MessageNew(CONVERSATION_ID, incoming))
+        }
+        val secondJob = launch {
+            repository.onSocketEvent(ChatSocketEvent.MessageNew(CONVERSATION_ID, incoming))
+        }
+        runCurrent()
+        firstJob.join()
+        secondJob.join()
+
+        assertEquals(1, conversationDao.findById(CONVERSATION_ID)!!.unreadCount)
+        assertEquals(1, messageDao.rows.values.count { it.clientMessageId == "c-5" })
+    }
+
+    @Test
+    fun concurrentMessageAndReadEventsPreserveBothConversationChanges() = runTest {
+        val repository = TestRepositoryScope()
+        conversationDao.upsert(
+            ConversationEntity(CONVERSATION_ID, "Bob", null, 0, peerLastReadSeq = 2),
+        )
+        conversationDao.yieldOnUpsert = true
+        val incoming = serverMessage("m5", 5, "peer", "Ping")
+        val readReceipt = ChatSocketEvent.MessageRead(
+            conversationId = CONVERSATION_ID,
+            userId = "peer",
+            upToSeq = 5,
+        )
+
+        val messageJob = launch {
+            repository.onSocketEvent(ChatSocketEvent.MessageNew(CONVERSATION_ID, incoming))
+        }
+        val readJob = launch {
+            repository.onSocketEvent(readReceipt)
+        }
+        runCurrent()
+        messageJob.join()
+        readJob.join()
+
+        val conversation = conversationDao.findById(CONVERSATION_ID)!!
+        assertEquals(1, conversation.unreadCount)
+        assertEquals(5, conversation.peerLastReadSeq)
+        assertEquals("Ping", conversation.lastMessagePreview)
+    }
+
+    @Test
+    fun queuedRerunSurvivesCancellationOfOriginalSyncCaller() = runTest {
+        val repository = TestRepositoryScope()
+        api.conversationList = listOf(sampleConversation())
+        seedConfirmedMessage(seq = 10)
+        api.pages += MessagesPageDto(emptyList(), hasMore = false)
+        api.pages += MessagesPageDto(
+            listOf(serverMessage("m11", 11, "peer", "Missed")),
+            hasMore = false,
+        )
+        val gate = CompletableDeferred<Unit>()
+        api.messagesGate = gate
+
+        val first = launch { repository.syncOnForeground() }
+        runCurrent()
+        assertEquals(1, api.messageCalls.size)
+
+        // Caller B queues a rerun while A owns the running sync.
+        repository.syncOnForeground()
+        // Cancel A only. The shared sync job must stay alive.
+        first.cancel()
+        first.join()
+
+        // No further sync request. Releasing the first pass must run the rerun.
+        gate.complete(Unit)
+        val firstCall = api.messageCallsCompleted.receive()
+        val secondCall = api.messageCallsCompleted.receive()
+        assertEquals(10, firstCall.afterSeq)
+        assertEquals(10, secondCall.afterSeq)
+        assertNotNull(messageDao.findByClientMessageId("c-11"))
     }
 
     private suspend fun seedConfirmedMessage(seq: Int) {
