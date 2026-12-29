@@ -144,9 +144,12 @@ class CallRepository(
             socket.events.collect { event -> onSocketEvent(event) }
         }
         if (appContext != null && networkMonitor == null) {
-            networkMonitor = NetworkMonitor(appContext) { available ->
-                scope.launch { onNetworkChanged(available) }
-            }
+            networkMonitor = NetworkMonitor(
+                context = appContext,
+                onAvailableChanged = { available ->
+                    scope.launch { onNetworkChanged(available) }
+                },
+            )
         }
     }
 

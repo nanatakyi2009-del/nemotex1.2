@@ -11,6 +11,7 @@ import com.nemotex.app.data.auth.AuthRepository
 import com.nemotex.app.data.auth.AuthState
 import com.nemotex.app.data.auth.EncryptedTokenStore
 import com.nemotex.app.data.call.CallRepository
+import com.nemotex.app.data.call.NetworkMonitor
 import com.nemotex.app.data.call.WebRtcCallEngine
 import com.nemotex.app.data.chat.ChatRepository
 import com.nemotex.app.feature.chats.cleanupMediaCache
@@ -41,6 +42,7 @@ import com.nemotex.app.push.ConversationVisibility
 import com.nemotex.app.push.FirebasePush
 import com.nemotex.app.push.PushRegistrar
 import com.nemotex.app.push.SharedPreferencesPushTokenStore
+import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +54,7 @@ import java.util.concurrent.TimeUnit
 class AppContainer(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val appContext = context.applicationContext
+    private val foregroundGate = ForegroundSyncGate()
 
     private val database = NemotexDatabase.getInstance(context)
     private val apiClient = ApiClient(BuildConfig.API_BASE_URL)
@@ -85,6 +88,15 @@ class AppContainer(context: Context) {
         tokens = authRepository,
         scope = appScope,
     )
+    private val chatNetworkMonitor = NetworkMonitor(
+        context = appContext,
+        onAvailableChanged = { available ->
+            chatSocket.onNetworkChanged(available, networkChanged = false)
+        },
+        onDefaultNetworkChanged = {
+            chatSocket.onNetworkChanged(true, networkChanged = true)
+        },
+    )
     val nearbyChatRepository = NearbyChatRepository(
         transport = NearbyConnectionsTransport(appContext),
         conversations = database.conversationDao(),
@@ -103,6 +115,7 @@ class AppContainer(context: Context) {
         socket = chatSocket,
         scope = appScope,
         nearby = nearbyChatRepository,
+        runInTransaction = { block -> database.withTransaction { block() } },
     )
     val callRepository = CallRepository(
         api = callApi,
@@ -135,6 +148,7 @@ class AppContainer(context: Context) {
             Log.w("NEMOTEX-NET", "API configuration warning: $problem")
         }
         callRepository.start()
+        chatNetworkMonitor.start()
         // Remove the push token before the session ends, while the token is still valid.
         authRepository.setBeforeLogout {
             pushRegistrar.onSignOut()
@@ -171,6 +185,12 @@ class AppContainer(context: Context) {
             }
         }
     }
+
+    /** Records an Activity start and returns true when the app returned to the foreground. */
+    fun onActivityStarted(): Boolean = foregroundGate.onActivityStarted()
+
+    /** Records that no Activity is visible. */
+    fun onActivityStopped() = foregroundGate.onActivityStopped()
 
     /** Called when FCM issues a new token for this device. */
     fun onPushTokenRefreshed(token: String) {

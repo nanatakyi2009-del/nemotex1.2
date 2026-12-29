@@ -104,6 +104,13 @@ private class NearbyMessageDao : MessageDao {
         rows[id]?.let { rows[id] = it.copy(status = status) }
         publish()
     }
+    override suspend fun markFailedIfUnconfirmed(id: String, errorCode: String?): Int {
+        val row = rows[id] ?: return 0
+        if (row.serverId != null || row.status == MessageStatus.FAILED) return 0
+        rows[id] = row.copy(status = MessageStatus.FAILED, errorCode = errorCode)
+        publish()
+        return 1
+    }
     override suspend fun markOwnRead(conversationId: String, senderId: String, upToSeq: Int) = Unit
     override suspend fun deleteSynced(conversationId: String) = Unit
     override suspend fun deleteByConversation(conversationId: String) {
